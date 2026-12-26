@@ -6,8 +6,8 @@ from urllib.parse import urljoin
 
 import httpx
 
-from app.api.error_handlers import AppError
 from app.config import get_settings
+from app.exceptions import AppError
 from app.utils.security import validate_safe_fetch_url
 
 
@@ -21,7 +21,7 @@ class FetchedPage:
 
 
 class FetchService:
-    """Fetch public HTML pages with timeout, redirect, and size limits."""
+    """Fetch supported public documents with timeout, redirect, and size limits."""
 
     async def fetch(self, url: str) -> FetchedPage:
         settings = get_settings()
@@ -31,7 +31,10 @@ class FetchService:
             async with httpx.AsyncClient(
                 timeout=timeout,
                 follow_redirects=False,
-                headers={"User-Agent": settings.user_agent, "Accept": "text/html,application/xhtml+xml"},
+                headers={
+                    "User-Agent": settings.user_agent,
+                    "Accept": "text/html,application/xhtml+xml,application/pdf,text/plain,text/markdown,application/xml,text/xml,*/*;q=0.5",
+                },
             ) as client:
                 for redirect_count in range(settings.http_max_redirects + 1):
                     try:
@@ -52,8 +55,12 @@ class FetchService:
                         if response.status_code >= 400:
                             raise AppError("blocked", f"The upstream page returned HTTP {response.status_code}.", 502)
                         content_type = response.headers.get("content-type", "").split(";", 1)[0].strip().lower()
-                        if content_type not in {"text/html", "application/xhtml+xml"}:
-                            raise AppError("unsupported", "The requested URL did not return an HTML page.", 415)
+                        supported_types = {
+                            "text/html", "application/xhtml+xml", "application/pdf", "text/plain",
+                            "text/markdown", "text/x-markdown", "application/xml", "text/xml",
+                        }
+                        if content_type not in supported_types:
+                            raise AppError("unsupported", "The requested URL returned an unsupported document type.", 415)
                         max_bytes = settings.http_max_response_bytes
                         body = bytearray()
                         async for chunk in response.aiter_bytes():

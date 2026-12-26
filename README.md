@@ -10,13 +10,15 @@ All endpoints use `POST`, `application/json`, and require `"contract": "agent-se
 - `POST /inspect` — fetch/parse a webpage into addressable slices (max 200 slices, 64 KiB limit)
 - `POST /open` — retrieve the exact stored content for a slice ID (256 KiB limit)
 
+`/inspect` accepts HTML, XML, plain text, Markdown, and text-based PDFs. Scanned PDFs without embedded text return a partial extraction warning. The download limit is 15 MB. Set `USER_AGENT` to an identifying project string with a real team contact email when fetching services such as SEC EDGAR that require one.
+
 Default local URL: `http://127.0.0.1:8787`
 
 ## Tech Stack (MVP)
 
 - **API / Server:** FastAPI + Uvicorn
 - **HTTP Client:** HTTPX
-- **Parsing & Extraction:** BeautifulSoup4 + lxml + Trafilatura
+- **Parsing & Extraction:** BeautifulSoup4 + lxml + Trafilatura + pypdf
 - **Ranking:** `rank-bm25` (behind `SliceRanker` interface for future hybrid retrieval)
 - **Persistence & Cache:** SQLite (`PRAGMA foreign_keys = ON`)
 - **Config:** `pydantic-settings` + `python-dotenv`

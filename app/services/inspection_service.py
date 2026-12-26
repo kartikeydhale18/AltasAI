@@ -46,17 +46,25 @@ class InspectionService:
     async def inspect_page(self, url: str, query: str) -> InspectResponse:
         fetched = await self.fetcher.fetch(url)
         canonical_url = canonicalize_url(fetched.final_url)
-        html = fetched.body.decode("utf-8", errors="replace")
-        document = self.extractor.extract(html, canonical_url)
-        canonical_url = canonicalize_url(document.canonical_url)
+        document = self.extractor.extract(fetched.body, canonical_url, fetched.content_type)
+        # A document's canonical link can intentionally point at a different
+        # version path. Keep persistence and /open tied to the URL we fetched.
+        document.canonical_url = canonical_url
         content_hash = sha256_hex(fetched.body.decode("utf-8", errors="replace"))
+        page_slices = self.slicer.build_slices(0, content_hash, document)
+        settings = get_settings()
+        ranked_records = self._rank_records(page_slices, query)
+        selected_records = ranked_records[:settings.max_inspect_slices]
+        was_truncated = len(ranked_records) > len(selected_records)
+        if was_truncated:
+            document.warnings.append(("partial", f"Only the top {settings.max_inspect_slices} relevant slices were retained."))
         page = PageRecord(
             canonical_url=canonical_url,
             original_url=url,
             title=document.title,
             fetched_at=fetched.fetched_at,
             content_hash=content_hash,
-            extractor_version="flame-html-1",
+            extractor_version="flame-document-2",
             published_date=document.published_date,
             modified_date=document.modified_date,
             http_status=fetched.status_code,
@@ -66,10 +74,11 @@ class InspectionService:
         page = self.pages.save_page(page)
         if page.id is None:
             raise RuntimeError("Page repository did not return a persisted page ID.")
-        slice_records = self.slicer.build_slices(page.id, content_hash, document)
-        settings = get_settings()
-        slice_records = slice_records[:settings.max_inspect_slices]
-        slice_records = self.slices.save_slices(page.id, slice_records)
+        for record in selected_records:
+            record.page_id = page.id
+        saved_records = self.slices.save_slices(page.id, selected_records)
+        saved_by_id = {record.slice_id: record for record in saved_records}
+        slice_records = [saved_by_id[record.slice_id] for record in selected_records if record.slice_id in saved_by_id]
 
         warnings = [WarningRecord(page_id=page.id, code=code, detail=detail[:300]) for code, detail in document.warnings]
         if warnings:
@@ -79,28 +88,7 @@ class InspectionService:
             _Candidate(s.slice_id, s.kind, s.title, s.content, s.token_estimate or estimate_tokens(s.content), s.ordinal)
             for s in slice_records
         ]
-        if candidates and query.strip():
-            corpus = [_tokens(f"{item.title} {item.content}") or [""] for item in candidates]
-            try:
-                scores = BM25Okapi(corpus).get_scores(_tokens(query))
-                def _weighted(score: float, item: _Candidate) -> float:
-                    raw = float(score)
-                    if raw <= 0:
-                        return raw
-                    # Gently dampen ultra-short stub slices so substantive sections aren't drowned out.
-                    length_factor = 0.4 + 0.6 * min(1.0, item.tokens / 20.0)
-                    return raw * length_factor
-                candidates = [
-                    candidate
-                    for _, candidate in sorted(
-                        zip(scores, candidates),
-                        key=lambda pair: (-_weighted(pair[0], pair[1]), pair[1].ordinal),
-                    )
-                ]
-            except (ValueError, ZeroDivisionError):
-                candidates.sort(key=lambda item: item.ordinal)
-        else:
-            candidates.sort(key=lambda item: item.ordinal)
+        candidates.sort(key=lambda item: item.ordinal)
         outline = [SliceOutline(slice_id=item.slice_id, kind=item.kind, title=item.title, tokens=item.tokens) for item in candidates]
         public_warnings = [{"code": warning.code, "detail": warning.detail} for warning in warnings]
         # Keep within the contract byte budget, trimming only complete outline entries.
@@ -112,3 +100,30 @@ class InspectionService:
             outline.pop()
             if not public_warnings:
                 public_warnings = [{"code": "partial", "detail": "Outline was shortened to fit the response size limit."}]
+
+    @staticmethod
+    def _rank_records(records, query: str):
+        if not records:
+            return []
+        if not query.strip():
+            return sorted(records, key=lambda item: item.ordinal)
+        corpus = [_tokens(f"{item.title} {item.content}") or [""] for item in records]
+        try:
+            scores = BM25Okapi(corpus).get_scores(_tokens(query))
+            def weighted(score: float, item) -> float:
+                raw = float(score)
+                if raw <= 0:
+                    return raw
+                token_count = getattr(item, "token_estimate", 0)
+                length_factor = 0.4 + 0.6 * min(1.0, token_count / 20.0)
+                return raw * length_factor
+
+            return [
+                item
+                for _, item in sorted(
+                    zip(scores, records),
+                    key=lambda pair: (-weighted(pair[0], pair[1]), pair[1].ordinal),
+                )
+            ]
+        except (ValueError, ZeroDivisionError):
+            return sorted(records, key=lambda item: item.ordinal)

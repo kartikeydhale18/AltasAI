@@ -2,20 +2,8 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
+from app.exceptions import AppError
 from app.schemas.common import ErrorCode, ErrorDetail, ErrorResponse
-
-
-class AppError(Exception):
-    """Structured application error mapped to the contract error JSON shape."""
-
-    def __init__(self, code: ErrorCode, message: str, status_code: int = 400,
-                 *, retry_after: int | None = None) -> None:
-        self.retry_after = retry_after
-        super().__init__(message)
-        self.code = code
-        self.message = message
-        self.status_code = status_code
-
 
 def _error_json(code: ErrorCode, message: str, status_code: int) -> JSONResponse:
     payload = ErrorResponse(error=ErrorDetail(code=code, message=message))
