@@ -243,3 +243,102 @@ def test_open_rejects_bad_contract_and_non_http_url(tmp_path: Path) -> None:
     )
     assert bad_url.status_code == 422
     assert bad_url.json()["error"]["code"] == "unsupported"
+
+
+def test_open_warns_when_slice_belongs_to_superseded_page_version(tmp_path: Path) -> None:
+    client, page_repo, slice_repo = _make_client(tmp_path / "open.db")
+
+    old_page = page_repo.save_page(
+        PageRecord(
+            canonical_url="https://example.com/docs",
+            original_url="https://example.com/docs",
+            title="Docs v3",
+            published_date="2023-05-01",
+            fetched_at="2026-12-26T10:00:00Z",
+            content_hash="hash_v3",
+            http_status=200,
+            content_type="text/html",
+            extractor_version="1.0",
+            status="success",
+        )
+    )
+    assert old_page.id is not None
+    slice_repo.save_slices(
+        old_page.id,
+        [
+            SliceRecord(
+                page_id=old_page.id,
+                slice_id="s_old_install",
+                kind="section",
+                title="Install",
+                content="npx tailwindcss init",
+                token_estimate=4,
+                structural_path="h2:install",
+                ordinal=0,
+                content_hash="sh_old",
+                created_at="2026-12-26T10:00:00Z",
+            )
+        ],
+    )
+
+    new_page = page_repo.save_page(
+        PageRecord(
+            canonical_url="https://example.com/docs",
+            original_url="https://example.com/docs",
+            title="Docs v4",
+            published_date="2025-01-22",
+            fetched_at="2026-12-26T12:00:00Z",
+            content_hash="hash_v4",
+            http_status=200,
+            content_type="text/html",
+            extractor_version="1.0",
+            status="success",
+        )
+    )
+    assert new_page.id is not None
+    slice_repo.save_slices(
+        new_page.id,
+        [
+            SliceRecord(
+                page_id=new_page.id,
+                slice_id="s_new_install",
+                kind="section",
+                title="Install",
+                content="npm install tailwindcss @tailwindcss/vite",
+                token_estimate=6,
+                structural_path="h2:install",
+                ordinal=0,
+                content_hash="sh_new",
+                created_at="2026-12-26T12:00:00Z",
+            )
+        ],
+    )
+
+    old_resp = client.post(
+        "/open",
+        json={
+            "contract": "agent-search/1",
+            "url": "https://example.com/docs",
+            "slice_id": "s_old_install",
+        },
+    )
+    assert old_resp.status_code == 200
+    old_data = old_resp.json()
+    assert old_data["date"] == "2023-05-01"
+    assert old_data["warnings"] == [
+        {"code": "outdated", "detail": "A newer version of this page has been indexed."}
+    ]
+
+    new_resp = client.post(
+        "/open",
+        json={
+            "contract": "agent-search/1",
+            "url": "https://example.com/docs",
+            "slice_id": "s_new_install",
+        },
+    )
+    assert new_resp.status_code == 200
+    new_data = new_resp.json()
+    assert new_data["date"] == "2025-01-22"
+    assert new_data["warnings"] == []
+

@@ -137,16 +137,27 @@ class PageRepository:
                 page_id = int(cursor.lastrowid)
 
             if warnings:
-                conn.executemany(
-                    """
-                    INSERT INTO warnings (page_id, slice_id, code, detail)
-                    VALUES (?, ?, ?, ?)
-                    """,
-                    [
-                        (page_id, warning.slice_id, warning.code, warning.detail[:300])
-                        for warning in warnings
-                    ],
-                )
+                for warning in warnings:
+                    detail = warning.detail[:300]
+                    exists = conn.execute(
+                        """
+                        SELECT 1 FROM warnings
+                        WHERE page_id = ?
+                          AND slice_id IS ?
+                          AND code = ?
+                          AND detail = ?
+                        LIMIT 1
+                        """,
+                        (page_id, warning.slice_id, warning.code, detail),
+                    ).fetchone()
+                    if not exists:
+                        conn.execute(
+                            """
+                            INSERT INTO warnings (page_id, slice_id, code, detail)
+                            VALUES (?, ?, ?, ?)
+                            """,
+                            (page_id, warning.slice_id, warning.code, detail),
+                        )
 
             saved = conn.execute("SELECT * FROM pages WHERE id = ?", (page_id,)).fetchone()
         return _row_to_page(saved)

@@ -107,3 +107,39 @@ def test_warnings_are_scoped_to_page_and_requested_slice(tmp_path: Path) -> None
         ("partial", None),
         ("injection", "s_table_1"),
     ]
+
+
+def test_save_page_deduplicates_identical_warnings_on_resave(tmp_path: Path) -> None:
+    db_path = tmp_path / "dedup.db"
+    page, _ = _seed_sample_page(db_path)
+    assert page.id is not None
+
+    page_repo = PageRepository(db_path=db_path)
+    resaved = page_repo.save_page(
+        page,
+        warnings=[
+            WarningRecord(page_id=page.id, code="partial", detail="Page-level warning."),
+            WarningRecord(
+                page_id=page.id,
+                slice_id="s_table_1",
+                code="injection",
+                detail="Slice-specific warning for table 1.",
+            ),
+            WarningRecord(
+                page_id=page.id,
+                slice_id="s_table_1",
+                code="outdated",
+                detail="New distinct warning.",
+            ),
+        ],
+    )
+    assert resaved.id == page.id
+    stored = page_repo.get_warnings(resaved.id)
+    assert len(stored) == 4
+    assert [(w.code, w.slice_id, w.detail) for w in stored].count(
+        ("partial", None, "Page-level warning.")
+    ) == 1
+    assert [(w.code, w.slice_id, w.detail) for w in stored].count(
+        ("injection", "s_table_1", "Slice-specific warning for table 1.")
+    ) == 1
+

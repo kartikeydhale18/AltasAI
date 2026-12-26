@@ -9,6 +9,10 @@ _TRUNCATION_WARNING = WarningOut(
     code="partial",
     detail="Slice content was truncated to fit the 256 KiB response limit.",
 )
+_SUPERSEDED_PAGE_WARNING = WarningOut(
+    code="outdated",
+    detail="A newer version of this page has been indexed.",
+)
 
 
 def _safe_iso_date(published_date: str | None, modified_date: str | None) -> str | None:
@@ -115,6 +119,15 @@ class RetrievalService:
             WarningOut(code=w.code, detail=w.detail[:300])
             for w in page_warnings
         ]
+
+        latest_page = self.page_repository.get_latest_by_url(canonical_url)
+        if (
+            latest_page is not None
+            and page_record.id is not None
+            and latest_page.id != page_record.id
+            and _SUPERSEDED_PAGE_WARNING not in warnings
+        ):
+            warnings.append(_SUPERSEDED_PAGE_WARNING)
 
         response = OpenResponse(
             slice_id=slice_id,
