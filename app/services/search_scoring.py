@@ -8,18 +8,7 @@ from app.providers.search.base import RawSearchResult
 from app.providers.search.common import public_ip
 from app.schemas.find import FindResult
 
-ROLES = {
-    "security": "security encryption isolation compliance vulnerabilities permissions iam",
-    "engineering": "engineering api sdk performance architecture limits integration",
-    "finance": "finance pricing cost costs billing quotas price",
-    "sales": "sales pricing features customers comparison plans",
-}
-ROLES["developer"] = ROLES["engineering"]
-ROLES["engineer"] = ROLES["engineering"]
-
-
-def words(value: str) -> set[str]:
-    return set(re.findall(r"[^\W_]+", value.casefold()))
+from app.services.search_intent import publisher_match, words
 
 
 def normalized_date(value: str | None, today: date) -> date | None:
@@ -61,20 +50,40 @@ def candidate(row: RawSearchResult, terms: set[str], role_terms: set[str],
     if not matches:
         return None
     relevance = (0.75 * len(matches) + 0.25 * len(terms & heading)) / len(terms)
+    # Give partial credit to billing language without claiming an exact match.
+    pricing_related = ("pricing" in terms and "pricing" not in text
+                       and bool(heading & {"billing", "rates", "costs", "prices"}))
+    if pricing_related:
+        relevance += 0.65 / len(terms)
     role_hits = sorted(role_terms & text)
-    role_score = min(1, len(role_hits) * 0.6)
+    role_score = min(1, 0.8 * len(role_terms & heading) + 0.2 * len(role_hits))
+    if role_terms and not role_hits:
+        relevance *= 0.8
     fresh = 0.35 if age is None else 1 / (1 + age / 365)
     docs = host.startswith(("docs.", "developer.", "developers.")) or "/docs/" in url.path
     promo = bool(text & {"affiliate", "sponsored", "advertorial", "coupon"})
-    trust = 0.45 + 0.1 * (url.scheme == "https") + 0.2 * docs + 0.1 * bool(stamp)
+    publisher = publisher_match(host, terms)
+    community = host.split(".")[0] in {"forum", "forums", "community", "discuss"}
+    trust = 0.4 + 0.1 * (url.scheme == "https") + 0.1 * bool(stamp)
+    if publisher and not community:
+        trust += 0.35
+    elif docs:
+        trust += 0.08
     if promo:
-        trust -= 0.4
+        trust = max(0, trust - 0.4)
+        relevance *= 0.65
+    if url.path.rstrip("/").endswith("/search") or host.startswith("legacy."):
+        relevance *= 0.4
     cfg = get_settings()
     score = (cfg.weight_relevance * relevance + cfg.weight_trust * trust
              + cfg.weight_freshness * fresh + cfg.weight_role * role_score)
     reasons = ["Matches " + ", ".join(matches[:5])]
+    if pricing_related:
+        reasons.append("related pricing terms")
     if role_hits:
         reasons.append("role terms " + ", ".join(role_hits[:3]))
+    if publisher and not community:
+        reasons.append("publisher domain")
     if docs:
         reasons.append("documentation URL")
     if promo:

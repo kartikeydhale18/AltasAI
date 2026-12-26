@@ -22,3 +22,28 @@ def test_normalization_preserves_query_identity():
     assert original[0] == duplicate[0]
     assert original[0] != score("a?version=3", None)[0]
     assert duplicate[2].url.endswith("#section")
+
+
+def test_domain_authority_is_query_specific():
+    from app.services.search_intent import publisher_match
+
+    assert publisher_match("docs.aws.amazon.com", {"aws"})
+    assert not publisher_match("docs.aws.amazon.com.example", {"aws"})
+    assert not publisher_match("docs.aws.amazon.com", {"python"})
+
+
+def test_query_expansion_preserves_original_subject():
+    from app.services.search_intent import expand_query
+
+    assert expand_query("storage", "security analyst").startswith("storage security")
+    assert "pricing" in expand_query("storage", "finance")
+    assert expand_query("storage", "unknown") == "storage"
+    assert expand_query("storage", None) == "storage"
+
+
+def test_publisher_beats_unrelated_docs_host():
+    def rank(host):
+        return candidate(RawSearchResult(f"https://{host}/install", "Docker install"),
+                         {"docker", "install"}, set(), date(2026, 1, 31), None)[1]
+
+    assert rank("docs.docker.com") > rank("docs.docker.com.example")

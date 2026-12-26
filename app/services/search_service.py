@@ -9,7 +9,8 @@ from app.providers.search.supplied_url import SuppliedSearchURLProvider
 from app.providers.search.tavily import TavilySearchProvider
 from app.schemas.common import MAX_FIND_RESPONSE_BYTES
 from app.schemas.find import FindResponse, FindResult, FreshnessFilter, SearchSource
-from app.services.search_scoring import ROLES, candidate, words
+from app.services.search_intent import role_keywords, words
+from app.services.search_scoring import candidate
 
 
 class SearchService:
@@ -25,16 +26,15 @@ class SearchService:
             raise AppError("unsupported", "Query cannot be blank.", 422)
         try:
             provider = (SuppliedSearchURLProvider(source.search_url, cfg.http_timeout_seconds)
-                        if source else TavilySearchProvider(cfg.tavily_api_key, cfg.http_timeout_seconds))
+                        if source else TavilySearchProvider(cfg.tavily_api_key, cfg.http_timeout_seconds,
+                                                     freshness.max_age_days if freshness else None))
             async with asyncio.timeout(cfg.http_timeout_seconds):
                 rows = await provider.search(query, role)
         except (httpx.HTTPError, httpx.InvalidURL, OSError, ValueError) as exc:
             raise AppError("internal", "Search provider request failed.", 502) from exc
 
         terms = words(query)
-        role_terms = set()
-        for token in words(role or ""):
-            role_terms.update(ROLES.get(token, token).split())
+        role_terms = set(role_keywords(role)) or words(role or "")
         today = datetime.now(timezone.utc).date()
         best = {}
         for row in rows:

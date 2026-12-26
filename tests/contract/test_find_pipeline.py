@@ -101,3 +101,28 @@ def test_limits(provider):
 def test_block_local_source():
     response = client.post("/find", json={**BASE, "source": {"search_url": "http://127.0.0.1/"}})
     assert response.status_code == 403
+
+
+def test_scoped_search_retries_empty_results(provider, monkeypatch):
+    import json
+
+    _, calls = provider
+    monkeypatch.setattr(get_settings(), "tavily_api_key", "test")
+    assert find(source=None, query="AWS S3", role="security") == []
+    first, fallback = [json.loads(call.content) for call in calls]
+    assert first["include_domains"] == ["aws.amazon.com"]
+    assert "security" in first["query"]
+    assert "include_domains" not in fallback
+
+
+def test_tavily_date_filter(provider, monkeypatch):
+    import json
+    from datetime import timedelta
+
+    rows, calls = provider
+    rows.append(dict(url="https://example.org/widgets", title="Widgets"))
+    monkeypatch.setattr(get_settings(), "tavily_api_key", "test")
+    result = find(source=None, freshness={"max_age_days": 30})
+    assert result[0]["date"] is None
+    cutoff = datetime.now(timezone.utc).date() - timedelta(days=30)
+    assert json.loads(calls[0].content)["start_date"] == cutoff.isoformat()
