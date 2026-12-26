@@ -47,3 +47,13 @@ def test_publisher_beats_unrelated_docs_host():
                          {"docker", "install"}, set(), date(2026, 1, 31), None)[1]
 
     assert rank("docs.docker.com") > rank("docs.docker.com.example")
+
+
+def test_date_normalization_utc():
+    from app.services.search_scoring import normalized_date
+
+    today = date(2026, 1, 31)
+    assert normalized_date("Sun, 01 Feb 2026 01:00:00 +0200", today) == today
+    assert normalized_date("2026-02-01T01:00:00+02:00", today) == today
+    assert normalized_date("01/02/2026", today) is None
+    assert normalized_date("Sun, 01 Feb 2026 01:00:00 GMT", today) is None

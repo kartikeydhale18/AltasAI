@@ -1,7 +1,7 @@
 """Run from FLAME with .venv/bin/python scripts/benchmark_find.py [--live].
 
 Offline labels describe synthetic source relevance, not verified page contents.
---live makes five searches (empty publisher results trigger a retry) including one repeat. Latency includes the
+--live makes five searches (empty scoped searches may retry) including one repeat. Latency includes the
 in-process FastAPI request and provider time, excluding server network transit.
 """
 import argparse
@@ -94,6 +94,7 @@ async def measure(client, case, role, live):
     if limit:
         ages = [(today - datetime.fromisoformat(r.date).date()).days for r in results if r.date]
         report.update(dated=len(ages), unknown=len(results)-len(ages),
+                      date_coverage=len(ages) / len(results) if results else None,
                       compliant=sum(0 <= age <= limit for age in ages))
     if live:
         report["top_date_status"] = "not_requested"

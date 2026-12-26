@@ -18,8 +18,23 @@ PUBLISHERS = {
 }
 
 
+# Preserve language punctuation and dotted version boundaries in both rankers.
+TOKEN = re.compile(r"[^\W_]+(?:\+\+|#)|v?\d+(?:\.\d+)+|[^\W_]+")
+
+
+def tokens(value: str) -> list[str]:
+    return TOKEN.findall(value.casefold())
+
+
 def words(value: str) -> set[str]:
-    return set(re.findall(r"[^\W_]+", value.casefold()))
+    result = set(tokens(value))
+    # A request for 3.11 also matches patch releases such as 3.11.8.
+    for token in tuple(result):
+        if "." in token:
+            parts = token.removeprefix("v").split(".")
+            result.remove(token)
+            result.update(".".join(parts[:n]) for n in range(2, len(parts) + 1))
+    return result
 
 
 def role_keywords(role: str | None) -> list[str]:
