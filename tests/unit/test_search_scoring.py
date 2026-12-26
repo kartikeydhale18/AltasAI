@@ -57,3 +57,12 @@ def test_date_normalization_utc():
     assert normalized_date("2026-02-01T01:00:00+02:00", today) == today
     assert normalized_date("01/02/2026", today) is None
     assert normalized_date("Sun, 01 Feb 2026 01:00:00 GMT", today) is None
+
+
+def test_shared_date_parser_for_inspection_metadata():
+    from app.utils.dates import parse_iso_date
+
+    assert parse_iso_date("2024-09-30") == "2024-09-30"
+    assert parse_iso_date(" 2024-10-01T01:00:00+02:00 ") == "2024-09-30"
+    assert parse_iso_date("09/10/2024") is None
+    assert parse_iso_date(None) is None

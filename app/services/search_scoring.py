@@ -1,7 +1,6 @@
 import ipaddress
 import re
-from datetime import date, datetime, timezone
-from email.utils import parsedate_to_datetime
+from datetime import date
 from urllib.parse import parse_qsl, urlsplit
 
 from rank_bm25 import BM25Plus
@@ -13,21 +12,7 @@ from app.schemas.find import FindResult
 
 from app.services.search_intent import tokens, words
 from app.services.search_trust import assess_source
-
-
-def normalized_date(value: str | None, today: date) -> date | None:
-    if not value:
-        return None
-    try:
-        if re.fullmatch(r"[A-Za-z]{3}, \d{1,2} [A-Za-z]{3} \d{4} \d{2}:\d{2}:\d{2} (?:GMT|UTC|[+-]\d{4})", value):
-            stamp = parsedate_to_datetime(value)
-        else:
-            stamp = datetime.fromisoformat(value)
-        if stamp.tzinfo:
-            stamp = stamp.astimezone(timezone.utc)
-        return stamp.date() if stamp.date() <= today else None
-    except (ValueError, OverflowError):
-        return None
+from app.utils.dates import normalized_date
 
 
 def candidate(row: RawSearchResult, terms: set[str], role_terms: set[str],
