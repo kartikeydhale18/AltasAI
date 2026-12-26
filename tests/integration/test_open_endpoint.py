@@ -1,0 +1,245 @@
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from app.api.dependencies import get_retrieval_service
+from app.database.db import init_db
+from app.main import create_app
+from app.models.page import PageRecord
+from app.models.slice import SliceRecord
+from app.models.warning import WarningRecord
+from app.repositories.page_repository import PageRepository
+from app.repositories.slice_repository import SliceRepository
+from app.schemas.common import MAX_OPEN_RESPONSE_BYTES
+from app.services.retrieval_service import RetrievalService
+
+
+def _make_client(db_path: Path) -> tuple[TestClient, PageRepository, SliceRepository]:
+    init_db(db_path)
+    page_repo = PageRepository(db_path=db_path)
+    slice_repo = SliceRepository(db_path=db_path)
+
+    app = create_app()
+    app.dependency_overrides[get_retrieval_service] = lambda: RetrievalService(
+        slice_repository=slice_repo,
+        page_repository=page_repo,
+    )
+    return TestClient(app), page_repo, slice_repo
+
+
+def _insert_page_with_slice(
+    page_repo: PageRepository,
+    slice_repo: SliceRepository,
+    *,
+    canonical_url: str = "https://example.com/annual-report",
+    published_date: str | None = "2024-09-30",
+    modified_date: str | None = None,
+    slice_id: str = "s_balance_sheet_001",
+    kind: str = "table",
+    content: str = "Consolidated Balance Sheets (in USD millions)\nTotal assets | 4820 | 4310",
+    warnings: list[WarningRecord] | None = None,
+) -> None:
+    page = page_repo.save_page(
+        PageRecord(
+            canonical_url=canonical_url,
+            original_url=canonical_url,
+            title="Annual Report",
+            published_date=published_date,
+            modified_date=modified_date,
+            fetched_at="2026-12-26T12:00:00Z",
+            content_hash=f"hash_{canonical_url}_{slice_id}",
+            http_status=200,
+            content_type="text/html",
+            extractor_version="1.0",
+            status="success",
+        ),
+        warnings=warnings,
+    )
+    assert page.id is not None
+    slice_repo.save_slices(
+        page.id,
+        [
+            SliceRecord(
+                page_id=page.id,
+                slice_id=slice_id,
+                kind=kind,  # type: ignore[arg-type]
+                title="Consolidated Balance Sheets",
+                content=content,
+                token_estimate=10,
+                structural_path="h2:balance-sheets/table:1",
+                ordinal=0,
+                content_hash=f"slice_hash_{slice_id}",
+                created_at="2026-12-26T12:00:00Z",
+            )
+        ],
+    )
+
+
+def test_open_returns_exact_slice_and_scoped_warnings(tmp_path: Path) -> None:
+    client, page_repo, slice_repo = _make_client(tmp_path / "open.db")
+    _insert_page_with_slice(
+        page_repo,
+        slice_repo,
+        warnings=[
+            WarningRecord(page_id=0, code="outdated", detail="Served from cache."),
+            WarningRecord(
+                page_id=0,
+                slice_id="s_balance_sheet_001",
+                code="injection",
+                detail="Suspicious instruction-like text detected.",
+            ),
+            WarningRecord(
+                page_id=0,
+                slice_id="s_unrelated",
+                code="other",
+                detail="Should not appear.",
+            ),
+        ],
+    )
+
+    resp = client.post(
+        "/open",
+        json={
+            "contract": "agent-search/1",
+            "url": "https://EXAMPLE.COM:443/annual-report/#tables",
+            "slice_id": "s_balance_sheet_001",
+        },
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data == {
+        "slice_id": "s_balance_sheet_001",
+        "kind": "table",
+        "content": "Consolidated Balance Sheets (in USD millions)\nTotal assets | 4820 | 4310",
+        "date": "2024-09-30",
+        "warnings": [
+            {"code": "outdated", "detail": "Served from cache."},
+            {
+                "code": "injection",
+                "detail": "Suspicious instruction-like text detected.",
+            },
+        ],
+    }
+
+
+def test_open_missing_slice_and_wrong_url_return_404(tmp_path: Path) -> None:
+    client, page_repo, slice_repo = _make_client(tmp_path / "open.db")
+    _insert_page_with_slice(page_repo, slice_repo)
+
+    missing = client.post(
+        "/open",
+        json={
+            "contract": "agent-search/1",
+            "url": "https://example.com/annual-report",
+            "slice_id": "does_not_exist",
+        },
+    )
+    assert missing.status_code == 404
+    assert missing.json()["error"]["code"] == "not_found"
+
+    wrong_url = client.post(
+        "/open",
+        json={
+            "contract": "agent-search/1",
+            "url": "https://other.example/annual-report",
+            "slice_id": "s_balance_sheet_001",
+        },
+    )
+    assert wrong_url.status_code == 404
+    assert wrong_url.json()["error"]["code"] == "not_found"
+
+
+def test_open_preserves_null_date_and_uses_modified_date_fallback(tmp_path: Path) -> None:
+    client, page_repo, slice_repo = _make_client(tmp_path / "open.db")
+    _insert_page_with_slice(
+        page_repo,
+        slice_repo,
+        canonical_url="https://example.com/no-date",
+        published_date=None,
+        modified_date=None,
+        slice_id="s_no_date",
+    )
+    _insert_page_with_slice(
+        page_repo,
+        slice_repo,
+        canonical_url="https://example.com/modified-only",
+        published_date=None,
+        modified_date="2025-01-20",
+        slice_id="s_modified",
+    )
+
+    resp_null = client.post(
+        "/open",
+        json={
+            "contract": "agent-search/1",
+            "url": "https://example.com/no-date",
+            "slice_id": "s_no_date",
+        },
+    )
+    assert resp_null.status_code == 200
+    assert resp_null.json()["date"] is None
+    assert resp_null.json()["warnings"] == []
+
+    resp_mod = client.post(
+        "/open",
+        json={
+            "contract": "agent-search/1",
+            "url": "https://example.com/modified-only",
+            "slice_id": "s_modified",
+        },
+    )
+    assert resp_mod.status_code == 200
+    assert resp_mod.json()["date"] == "2025-01-20"
+
+
+def test_open_truncates_oversized_content_to_contract_limit(tmp_path: Path) -> None:
+    client, page_repo, slice_repo = _make_client(tmp_path / "open.db")
+    big_content = "A" * 300_000
+    _insert_page_with_slice(
+        page_repo,
+        slice_repo,
+        slice_id="s_big",
+        content=big_content,
+        kind="section",
+    )
+
+    resp = client.post(
+        "/open",
+        json={
+            "contract": "agent-search/1",
+            "url": "https://example.com/annual-report",
+            "slice_id": "s_big",
+        },
+    )
+    assert resp.status_code == 200
+    assert len(resp.content) <= MAX_OPEN_RESPONSE_BYTES
+    body = resp.json()
+    assert body["slice_id"] == "s_big"
+    assert len(body["content"]) < len(big_content)
+    assert any(w["code"] == "partial" for w in body["warnings"])
+
+
+def test_open_rejects_bad_contract_and_non_http_url(tmp_path: Path) -> None:
+    client, _, _ = _make_client(tmp_path / "open.db")
+
+    bad_contract = client.post(
+        "/open",
+        json={
+            "contract": "agent-search/999",
+            "url": "https://example.com/report",
+            "slice_id": "s_1",
+        },
+    )
+    assert bad_contract.status_code == 400
+    assert bad_contract.json()["error"]["code"] == "unsupported"
+
+    bad_url = client.post(
+        "/open",
+        json={
+            "contract": "agent-search/1",
+            "url": "file:///etc/passwd",
+            "slice_id": "s_1",
+        },
+    )
+    assert bad_url.status_code == 422
+    assert bad_url.json()["error"]["code"] == "unsupported"

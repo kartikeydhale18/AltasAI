@@ -1,15 +1,170 @@
+from pathlib import Path
+import sqlite3
+
+from app.database.db import get_db
 from app.models.page import PageRecord
 from app.models.warning import WarningRecord
+
+
+def _row_to_page(row: sqlite3.Row) -> PageRecord:
+    return PageRecord(
+        id=row["id"],
+        canonical_url=row["canonical_url"],
+        original_url=row["original_url"],
+        title=row["title"],
+        published_date=row["published_date"],
+        modified_date=row["modified_date"],
+        fetched_at=row["fetched_at"],
+        content_hash=row["content_hash"],
+        http_status=row["http_status"],
+        content_type=row["content_type"],
+        extractor_version=row["extractor_version"],
+        status=row["status"],
+    )
+
+
+def _row_to_warning(row: sqlite3.Row) -> WarningRecord:
+    return WarningRecord(
+        id=row["id"],
+        page_id=row["page_id"],
+        slice_id=row["slice_id"],
+        code=row["code"],
+        detail=row["detail"],
+    )
 
 
 class PageRepository:
     """SQLite persistence for pages and page warnings (Owner: Member 3)."""
 
-    def get_latest_by_url(self, canonical_url: str) -> PageRecord | None:
-        raise NotImplementedError("PageRepository.get_latest_by_url is not implemented yet.")
+    def __init__(self, db_path: Path | None = None) -> None:
+        self.db_path = db_path
 
-    def save_page(self, page: PageRecord, warnings: list[WarningRecord] | None = None) -> PageRecord:
-        raise NotImplementedError("PageRepository.save_page is not implemented yet.")
+    def get_by_id(self, page_id: int) -> PageRecord | None:
+        with get_db(self.db_path) as conn:
+            row = conn.execute(
+                "SELECT * FROM pages WHERE id = ?",
+                (page_id,),
+            ).fetchone()
+        return _row_to_page(row) if row else None
+
+    def get_latest_by_url(self, canonical_url: str) -> PageRecord | None:
+        with get_db(self.db_path) as conn:
+            row = conn.execute(
+                """
+                SELECT * FROM pages
+                WHERE canonical_url = ?
+                ORDER BY fetched_at DESC, id DESC
+                LIMIT 1
+                """,
+                (canonical_url,),
+            ).fetchone()
+        return _row_to_page(row) if row else None
+
+    def save_page(
+        self,
+        page: PageRecord,
+        warnings: list[WarningRecord] | None = None,
+    ) -> PageRecord:
+        with get_db(self.db_path) as conn:
+            existing = conn.execute(
+                """
+                SELECT * FROM pages
+                WHERE canonical_url = ? AND content_hash = ?
+                """,
+                (page.canonical_url, page.content_hash),
+            ).fetchone()
+
+            if existing:
+                page_id = int(existing["id"])
+                conn.execute(
+                    """
+                    UPDATE pages
+                    SET original_url = ?,
+                        title = ?,
+                        published_date = ?,
+                        modified_date = ?,
+                        fetched_at = ?,
+                        http_status = ?,
+                        content_type = ?,
+                        extractor_version = ?,
+                        status = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        page.original_url,
+                        page.title,
+                        page.published_date,
+                        page.modified_date,
+                        page.fetched_at,
+                        page.http_status,
+                        page.content_type,
+                        page.extractor_version,
+                        page.status,
+                        page_id,
+                    ),
+                )
+            else:
+                cursor = conn.execute(
+                    """
+                    INSERT INTO pages (
+                        canonical_url,
+                        original_url,
+                        title,
+                        published_date,
+                        modified_date,
+                        fetched_at,
+                        content_hash,
+                        http_status,
+                        content_type,
+                        extractor_version,
+                        status
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        page.canonical_url,
+                        page.original_url,
+                        page.title,
+                        page.published_date,
+                        page.modified_date,
+                        page.fetched_at,
+                        page.content_hash,
+                        page.http_status,
+                        page.content_type,
+                        page.extractor_version,
+                        page.status,
+                    ),
+                )
+                page_id = int(cursor.lastrowid)
+
+            if warnings:
+                conn.executemany(
+                    """
+                    INSERT INTO warnings (page_id, slice_id, code, detail)
+                    VALUES (?, ?, ?, ?)
+                    """,
+                    [
+                        (page_id, warning.slice_id, warning.code, warning.detail[:300])
+                        for warning in warnings
+                    ],
+                )
+
+            saved = conn.execute("SELECT * FROM pages WHERE id = ?", (page_id,)).fetchone()
+        return _row_to_page(saved)
 
     def get_warnings(self, page_id: int, slice_id: str | None = None) -> list[WarningRecord]:
-        raise NotImplementedError("PageRepository.get_warnings is not implemented yet.")
+        with get_db(self.db_path) as conn:
+            if slice_id is None:
+                rows = conn.execute(
+                    "SELECT * FROM warnings WHERE page_id = ? ORDER BY id ASC",
+                    (page_id,),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT * FROM warnings
+                    WHERE page_id = ? AND (slice_id IS NULL OR slice_id = ?)
+                    ORDER BY id ASC
+                    """,
+                    (page_id, slice_id),
+                ).fetchall()
+        return [_row_to_warning(row) for row in rows]
