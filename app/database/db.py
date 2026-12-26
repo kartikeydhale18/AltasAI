@@ -22,6 +22,12 @@ CREATE TABLE IF NOT EXISTS pages (
     UNIQUE(canonical_url, content_hash)
 );
 
+CREATE TABLE IF NOT EXISTS page_aliases (
+    page_id INTEGER NOT NULL REFERENCES pages(id) ON DELETE CASCADE,
+    url TEXT NOT NULL,
+    PRIMARY KEY (page_id, url)
+);
+
 CREATE TABLE IF NOT EXISTS slices (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     page_id INTEGER NOT NULL,

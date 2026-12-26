@@ -1,9 +1,10 @@
 """Coordinate safe fetch, extraction, persistence, and outline ranking."""
 
-from dataclasses import dataclass
+import hashlib
 import json
+import re
 
-from rank_bm25 import BM25Okapi
+from rank_bm25 import BM25Plus
 
 from app.config import get_settings
 from app.models.page import PageRecord
@@ -14,23 +15,29 @@ from app.schemas.inspect import InspectResponse, SliceOutline
 from app.services.extraction_service import ExtractionService
 from app.services.fetch_service import FetchService
 from app.services.slicing_service import SlicingService
-from app.utils.hashing import sha256_hex
 from app.utils.token_estimator import estimate_tokens
 from app.utils.url_utils import canonicalize_url
 
 
-@dataclass(slots=True)
-class _Candidate:
-    slice_id: str
-    kind: str
-    title: str
-    content: str
-    tokens: int
-    ordinal: int
+EXTRACTOR_VERSION = "flame-document-5"
 
 
 def _tokens(text: str) -> list[str]:
-    return text.lower().split()
+    normalized = re.sub(r"\bfy(?=(?:19|20)\d{2}\b)", "", text.casefold())
+    return re.findall(r"\w+", normalized)
+
+
+def _outline_title(record, terms: set[str]) -> str:
+    """Give anonymous tables a matching row label without changing stored data."""
+    if getattr(record, "kind", None) != "table" or not re.fullmatch(r"Table \d+(?: \(part \d+/\d+\))?", record.title):
+        return record.title
+    best, label = 0, ""
+    for row in record.content.splitlines():
+        cell = next((part.strip() for part in re.split(r"(?<!\\)\|", row) if part.strip()), "")
+        overlap = len(terms.intersection(_tokens(cell)))
+        if overlap > best:
+            best, label = overlap, cell.replace(r"\|", "|")
+    return f"{record.title} — {label[:100]}" if label else record.title
 
 
 class InspectionService:
@@ -50,7 +57,12 @@ class InspectionService:
         # A document's canonical link can intentionally point at a different
         # version path. Keep persistence and /open tied to the URL we fetched.
         document.canonical_url = canonical_url
-        content_hash = sha256_hex(fetched.body.decode("utf-8", errors="replace"))
+        # Identical bytes can mean different text under different charsets.
+        # Keep pre-upgrade slices addressable when extraction rules change.
+        version = hashlib.sha256()
+        version.update(f"{EXTRACTOR_VERSION}\0{fetched.content_type}\0".encode())
+        version.update(fetched.body)
+        content_hash = version.hexdigest()
         page_slices = self.slicer.build_slices(0, content_hash, document)
         settings = get_settings()
         ranked_records = self._rank_records(page_slices, query)
@@ -64,7 +76,7 @@ class InspectionService:
             title=document.title,
             fetched_at=fetched.fetched_at,
             content_hash=content_hash,
-            extractor_version="flame-document-2",
+            extractor_version=EXTRACTOR_VERSION,
             published_date=document.published_date,
             modified_date=document.modified_date,
             http_status=fetched.status_code,
@@ -84,12 +96,13 @@ class InspectionService:
         if warnings:
             self.pages.save_warnings(page.id, warnings)
 
-        candidates = [
-            _Candidate(s.slice_id, s.kind, s.title, s.content, s.token_estimate or estimate_tokens(s.content), s.ordinal)
+        # Preserve relevance order through serialization and byte-budget trimming.
+        terms = set(_tokens(query))
+        outline = [
+            SliceOutline(slice_id=s.slice_id, kind=s.kind, title=_outline_title(s, terms),
+                         tokens=s.token_estimate or estimate_tokens(s.content))
             for s in slice_records
         ]
-        candidates.sort(key=lambda item: item.ordinal)
-        outline = [SliceOutline(slice_id=item.slice_id, kind=item.kind, title=item.title, tokens=item.tokens) for item in candidates]
         public_warnings = [{"code": warning.code, "detail": warning.detail} for warning in warnings]
         # Keep within the contract byte budget, trimming only complete outline entries.
         while True:
@@ -107,9 +120,18 @@ class InspectionService:
             return []
         if not query.strip():
             return sorted(records, key=lambda item: item.ordinal)
-        corpus = [_tokens(f"{item.title} {item.content}") or [""] for item in records]
+        query_tokens = _tokens(query)
+        terms = set(query_tokens)
+        # Score the same descriptive row label that the caller sees in the outline.
+        corpus = [_tokens(f"{_outline_title(item, terms)} {item.content}") or [""] for item in records]
         try:
-            scores = BM25Okapi(corpus).get_scores(_tokens(query))
+            scores = BM25Plus(corpus, delta=0).get_scores(query_tokens)
+            # A query inside a continuous script may have no word boundaries.
+            # Preserve ordinary BM25 ordering when it already found matches.
+            if query_tokens and not scores.any():
+                phrase = query.strip().casefold()
+                return sorted(records, key=lambda item: (phrase not in item.content.casefold(), item.ordinal))
+
             def weighted(score: float, item) -> float:
                 raw = float(score)
                 if raw <= 0:

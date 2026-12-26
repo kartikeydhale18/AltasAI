@@ -6,6 +6,7 @@ import sqlite3
 from app.database.db import get_db
 from app.models.page import PageRecord
 from app.models.warning import WarningRecord
+from app.utils.url_utils import canonicalize_url
 
 
 def _row_to_page(row: sqlite3.Row) -> PageRecord:
@@ -106,6 +107,14 @@ class PageRepository:
 
             if existing:
                 page_id = int(existing["id"])
+                # Keep earlier redirect URLs valid for this exact page version.
+                if existing["original_url"] != page.original_url:
+                    previous = canonicalize_url(existing["original_url"])
+                    if previous != page.canonical_url:
+                        conn.execute(
+                            "INSERT OR IGNORE INTO page_aliases (page_id, url) VALUES (?, ?)",
+                            (page_id, previous),
+                        )
                 conn.execute(
                     """
                     UPDATE pages

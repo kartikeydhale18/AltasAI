@@ -75,3 +75,22 @@ Create your branch from `main` after this base structure is pushed:
 ### Integration Rule
 
 Keep public request/response schemas in `app/schemas/` frozen unless all teammates agree. Never commit `.env` or SQLite database files.
+
+### Local benchmark diagnostics
+
+Run a live check from the project directory with the virtual environment installed.
+
+```bash
+FLAME_TRACE=1 MODE=check QUERY="AWS Lambda pricing" \
+  ENGINE_CMD='.venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port "$PORT"' \
+  bash run-benchmark.sh
+```
+
+For practice runs, prefix the usual runner command with `FLAME_TRACE=1`. Tracing
+defaults to off. Each engine process writes a private `data/benchmark-*.jsonl`
+file. Each line records one engine request, HTTP status, elapsed milliseconds
+and response bytes. Match a ranked `results` entry to an inspection's `url`,
+then an `outline` entry to an open request's `slice_id`. Check for empty lists,
+warning codes, errors or zero `content_chars`. Identifiers only match within
+one process. The trace omits raw queries, URLs, credentials and evidence text.
+It cannot show which facts the remote grader expected or whether a task passed.

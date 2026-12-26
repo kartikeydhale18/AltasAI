@@ -17,7 +17,7 @@ from app.schemas.common import MAX_FIND_RESPONSE_BYTES
 from app.schemas.find import FindResponse, FindResult, FreshnessFilter, SearchSource
 from app.services.search_discovery import discovery_score
 from app.services.search_constraints import Constraints
-from app.services.search_intent import query_terms, related_terms, role_keywords, words
+from app.services.search_intent import publisher_match, query_terms, related_terms, role_keywords, words
 from app.services.search_scoring import bm25_scores, candidate
 
 
@@ -68,6 +68,16 @@ class SearchService:
                 if source is None and row.raw_score is not None:
                     score += discovery_score(query, row, result, row.batch_rank or position)
                 score += constraints.adjust(result, row.snippet, terms)
+                # Explicit documentation requests favor matching publisher references.
+                if terms & {"documentation", "docs", "reference"}:
+                    link = urlsplit(result.url)
+                    if (publisher_match(link.hostname, terms)
+                            and (link.hostname.startswith(("docs.", "learn."))
+                                 or {"docs", "reference", "documentation"} & words(link.path))):
+                        subject = terms - {"documentation", "docs", "reference"}
+                        evidence = words(result.title + " " + link.path + " " + row.snippet[:2000])
+                        if len(subject & evidence) >= min(2, len(subject)):
+                            score += cfg.weight_relevance * 0.4
                 topic = reference_topic(result.url) if topics else None
                 if topic in topics:
                     # Group legacy aliases by operation, retaining the best actual URL.
@@ -112,15 +122,25 @@ class SearchService:
         remaining = [(score, result, urlsplit(result.url).hostname) for score, result in ranked]
         uncovered = terms.copy() if comparison else set()
 
+        excluded = re.findall(r"\bwithout\s+([\w-]+)", query, re.I)
+
         def priority(item):
             score, result, host = item
             novelty = 0
             if results and uncovered:
                 covered = words(result.title + " " + host + urlsplit(result.url).path)
                 novelty = 0.12 * len(covered & uncovered) / len(uncovered)
-            # Displayed trust determines position. Other ranking signals only
-            # decide the order among results with the same trust score.
-            return result.trust, score + novelty - 0.015 * min(3, counts[host])
+            # Known stale dates were filtered by candidate(). Keep the preference
+            # for verified dates bounded so it cannot override a strong topic match.
+            date_bonus = 0.05 if freshness and result.date else 0.0
+            conflict = any(
+                re.search(r"\bwith\s+" + re.escape(term) + r"\b", result.title, re.I)
+                for term in excluded
+            )
+            # The weighted score already includes trust. Use displayed trust
+            # to break ties without overriding a closer match to the query.
+            adjusted = score + novelty - 0.015 * min(3, counts[host])
+            return (not conflict, adjusted + date_bonus, result.trust)
 
         while remaining:
             index = max(range(len(remaining)), key=lambda i: priority(remaining[i]))

@@ -419,3 +419,157 @@ def test_open_resolves_original_url_when_page_canonical_url_differs(tmp_path: Pa
     assert miss.status_code == 404
     assert miss.json()["error"]["code"] == "not_found"
 
+
+
+def test_public_report_first_outline_entry_opens_matching_table(tmp_path, monkeypatch):
+    from app.api.dependencies import get_inspection_service
+    from app.services.fetch_service import FetchedPage
+    from app.services.inspection_service import InspectionService
+
+    client, pages, slices = _make_client(tmp_path / "report.db")
+    service = InspectionService()
+    service.pages, service.slices = pages, slices
+    client.app.dependency_overrides[get_inspection_service] = lambda: service
+    html = b"""<html><body><nav><a href="/login">Sign in</a><button>Menu</button></nav>
+    <main><h1>Report</h1><p>Introduction and general terms.</p>
+    <table><caption>Sales</caption><tr><th>Region</th><th>Value</th></tr>
+    <tr><td>West</td><td>200</td></tr></table>
+    <table><caption>Balance sheet</caption><tr><th>Item</th><th>Value</th></tr>
+    <tr><td>Property, plant and equipment</td><td>43715</td></tr></table>
+    </main></body></html>"""
+
+    async def fetch(url):
+        return FetchedPage(url, 200, "text/html", html, "2025-01-01T00:00:00Z")
+
+    monkeypatch.setattr(service.fetcher, "fetch", fetch)
+    base = dict(contract="agent-search/1", url="https://example.com/report")
+    response = client.post("/inspect", json=dict(base, query="property plant equipment"))
+    assert response.status_code == 200
+    first = response.json()["outline"][0]
+    assert first["title"] == "Balance sheet"
+    opened = client.post("/open", json=dict(base, slice_id=first["slice_id"]))
+    assert opened.status_code == 200
+    assert "43715" in opened.json()["content"]
+
+
+def test_reinspection_preserves_previous_redirect_urls(tmp_path, monkeypatch):
+    from app.api.dependencies import get_inspection_service
+    from app.services.fetch_service import FetchedPage
+    from app.services.inspection_service import InspectionService
+
+    client, pages, slices = _make_client(tmp_path / "redirects.db")
+    service = InspectionService()
+    service.pages, service.slices = pages, slices
+    client.app.dependency_overrides[get_inspection_service] = lambda: service
+    final = "https://example.com/report"
+
+    async def fetch(url):
+        return FetchedPage(final, 200, "text/html", b"<h1>Report</h1><p>Total assets 42</p>",
+                           "2025-01-01T00:00:00Z")
+
+    monkeypatch.setattr(service.fetcher, "fetch", fetch)
+    urls = ["https://example.com/old", "https://example.com/latest", final]
+    for url in urls:
+        reply = client.post("/inspect", json=dict(contract="agent-search/1", url=url, query="assets"))
+        assert reply.status_code == 200
+        slice_id = reply.json()["outline"][0]["slice_id"]
+
+    def open_url(url):
+        return client.post("/open", json=dict(contract="agent-search/1", url=url, slice_id=slice_id))
+
+    for url in urls:
+        assert open_url(url).status_code == 200
+    assert open_url("https://example.com/unrelated").status_code == 404
+
+
+def test_financial_years_stay_aligned_on_later_table_parts(tmp_path, monkeypatch):
+    from app.api.dependencies import get_inspection_service
+    from app.services.fetch_service import FetchedPage
+    from app.services.inspection_service import InspectionService
+
+    client, pages, slices = _make_client(tmp_path / "years.db")
+    service = InspectionService()
+    service.pages, service.slices = pages, slices
+    client.app.dependency_overrides[get_inspection_service] = lambda: service
+    rows = "".join(f"<tr><td>Item {i}</td><td>1</td><td>2</td></tr>" for i in range(100))
+    html = f"""<table><caption>Balance sheet (USD millions)</caption>
+    <thead><tr><th rowspan="2">Metric</th><th colspan="2">Fiscal year</th></tr>
+    <tr><th>2024</th><th>2023</th></tr></thead>
+    <tbody>{rows}<tr><td>Goodwill</td><td>86</td><td>73</td></tr></tbody></table>"""
+
+    async def fetch(url):
+        return FetchedPage(url, 200, "text/html", html.encode(), "2025-01-01T00:00:00Z")
+
+    monkeypatch.setattr(service.fetcher, "fetch", fetch)
+    base = dict(contract="agent-search/1", url="https://example.com/report")
+    outline = client.post("/inspect", json=dict(base, query="Goodwill FY2023")).json()["outline"]
+    assert len(outline) > 1
+    assert all(item["tokens"] <= 700 for item in outline)
+    content = client.post("/open", json=dict(base, slice_id=outline[0]["slice_id"])).json()["content"]
+    assert "|  | 2024 | 2023 |" in content
+    assert "| Goodwill | 86 | 73 |" in content
+
+
+def test_mixed_evidence_survives_inspection_and_open(tmp_path, monkeypatch):
+    from app.api.dependencies import get_inspection_service
+    from app.services.fetch_service import FetchedPage
+    from app.services.inspection_service import InspectionService
+
+    client, pages, slices = _make_client(tmp_path / "mixed.db")
+    service = InspectionService()
+    service.pages, service.slices = pages, slices
+    client.app.dependency_overrides[get_inspection_service] = lambda: service
+    html = b"""<main><h1>Report</h1><p>Summary</p><div>Deadline: <b>June 30</b></div>
+    <dl><dt>Capacity</dt><dd>47 units</dd></dl>
+    <ul><li>Regions<ul><li>West district</li></ul></li></ul>
+    <figure><svg aria-labelledby="sales"><title id="sales">Sales 94</title></svg>
+    <svg aria-label="Costs 12"></svg></figure>
+    <div hidden>hidden text</div><svg aria-hidden="true" aria-label="hidden chart"></svg></main>"""
+
+    async def fetch(url):
+        return FetchedPage(url, 200, "text/html", html, "2025-01-01T00:00:00Z")
+
+    monkeypatch.setattr(service.fetcher, "fetch", fetch)
+    base = dict(contract="agent-search/1", url="https://example.com/mixed")
+    inspected = client.post("/inspect", json=dict(base, query="Sales"))
+    assert inspected.status_code == 200
+    outline = inspected.json()["outline"]
+    assert outline[0]["kind"] == "chart"
+    parts = []
+    for item in outline:
+        opened = client.post("/open", json=dict(base, slice_id=item["slice_id"]))
+        assert opened.status_code == 200
+        parts.append(opened.json()["content"])
+    text = " ".join(" ".join(parts).split())
+    for fact in ("Deadline: June 30", "Capacity 47 units", "West district", "Sales 94", "Costs 12"):
+        assert text.count(fact) == 1
+    assert "hidden" not in text
+
+
+def test_public_faq_and_encoded_table_round_trip(tmp_path, monkeypatch):
+    from app.api.dependencies import get_inspection_service
+    from app.services.fetch_service import FetchedPage
+    from app.services.inspection_service import InspectionService
+
+    client, pages, slices = _make_client(tmp_path / "faq.db")
+    service = InspectionService()
+    service.pages, service.slices = pages, slices
+    client.app.dependency_overrides[get_inspection_service] = lambda: service
+    html = """<article><header><h1>Deadline: June 30</h1></header>
+    <h2>FAQ</h2><details><summary>Is login required?</summary>No, access is free.</details>
+    <div role="img" aria-label="Count: 123">Count: 123</div>
+    <table><tr><td>Café | lunch</td><td>42 €</td></tr></table></article>"""
+
+    async def fetch(url):
+        return FetchedPage(url, 200, "text/html; charset=windows-1252",
+                           html.encode("cp1252"), "2025-01-01T00:00:00Z")
+
+    monkeypatch.setattr(service.fetcher, "fetch", fetch)
+    base = dict(contract="agent-search/1", url="https://example.com/faq")
+    inspected = client.post("/inspect", json=dict(base, query="lunch")).json()
+    assert not inspected["warnings"]
+    parts = [client.post("/open", json=dict(base, slice_id=item["slice_id"])).json()["content"]
+             for item in inspected["outline"]]
+    text = "\n".join(parts)
+    for fact in ("Deadline: June 30", "No, access is free.", "Count: 123", r"Café \| lunch", "42 €"):
+        assert text.count(fact) == 1

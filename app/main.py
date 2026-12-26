@@ -1,5 +1,6 @@
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+import os
 
 from fastapi import FastAPI
 
@@ -25,6 +26,9 @@ def create_app() -> FastAPI:
         redirect_slashes=False,
     )
     register_error_handlers(application)
+    if os.getenv("FLAME_TRACE") == "1":
+        from app.benchmark_trace import BenchmarkTrace
+        application.add_middleware(BenchmarkTrace)
     application.include_router(find.router, tags=["find"])
     application.include_router(inspect.router, tags=["inspect"])
     application.include_router(open_route.router, tags=["open"])

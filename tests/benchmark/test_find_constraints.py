@@ -27,3 +27,14 @@ def test_additional_pairs(query, right, wrong):
     rows = [RawSearchResult("https://guide.example/a", right),
             RawSearchResult("https://guide.example/b", wrong)]
     assert asyncio.run(count_wins(query, rows, {})) == 2
+
+
+def test_freshness_does_not_promote_topic_only_match():
+    from datetime import datetime, timezone
+    from app.schemas.find import FreshnessFilter
+
+    rows = [RawSearchResult("https://example.com/guide", "AWS Lambda pricing"),
+            RawSearchResult("https://example.com/news", "AWS newsletters",
+                            date=datetime.now(timezone.utc).date().isoformat())]
+    options = {"freshness": FreshnessFilter(max_age_days=30)}
+    assert asyncio.run(count_wins("AWS Lambda pricing", rows, options)) == 2

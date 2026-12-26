@@ -101,3 +101,43 @@ def test_supplied_cpp_results_keep_distinct_operations():
     ]
     results = search("C++ vector capacity vs reverse", rows)
     assert {r.url for r in results[:2]} == {rows[1].url, rows[2].url}
+
+
+def test_aws_pricing_discovery_preserves_qualifiers():
+    from app.services.search_discovery import discovery_query
+
+    for product in ("Lambda", "S3"):
+        query = f"AWS {product} pricing"
+        assert "English site:aws.amazon.com" in discovery_query(query, None)
+        for qualifier in ("TW", "in German", "vs Azure", "台湾"):
+            assert "English site:" not in discovery_query(f"{query} {qualifier}", None)
+
+
+def test_aws_pricing_tracking_links_do_not_crowd_out_regional_options():
+    base = "https://aws.amazon.com/lambda/pricing"
+    rows = [RawSearchResult(base + suffix, "AWS Lambda Pricing")
+            for suffix in ("?sc_channel=ps", "?icmpid=docs_console_unmapped", "?region=us")]
+    results = search("AWS Lambda pricing", rows)
+    assert len(results) == 2
+    assert any("region=us" in r.url for r in results)
+
+
+def test_direct_answer_beats_high_trust_topic_only_match():
+    overview = RawSearchResult("https://docs.python.org/3/", "Python documentation")
+    answer = RawSearchResult("https://example.org/guides/asyncio",
+                             "Python asyncio task cancellation tutorial")
+    query = "Python asyncio task cancellation tutorial"
+    for rows in ([overview, answer], [answer, overview]):
+        results = search(query, rows)
+        assert results[0].url == answer.url
+        assert results[1].trust > results[0].trust
+
+
+def test_documentation_request_prefers_matching_publisher_reference():
+    reference = RawSearchResult("https://docs.python.org/3.11/library/asyncio-task.html",
+                                "Coroutines and Tasks — Python 3.11 documentation",
+                                "asyncio timeout_at")
+    tutorial = RawSearchResult("https://example.org/tutorial",
+                               "Python 3.11 asyncio timeout_at documentation")
+    for rows in ([tutorial, reference], [reference, tutorial]):
+        assert search("Python 3.11 asyncio timeout_at documentation", rows)[0].url == reference.url

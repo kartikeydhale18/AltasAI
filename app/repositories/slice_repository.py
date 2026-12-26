@@ -158,10 +158,12 @@ class SliceRepository:
                 FROM slices s
                 INNER JOIN pages p ON s.page_id = p.id
                 WHERE s.slice_id = ?
-                  AND (p.canonical_url = ? OR p.original_url = ?)
+                  AND (p.canonical_url = ? OR p.original_url = ? OR EXISTS (
+                      SELECT 1 FROM page_aliases a WHERE a.page_id = p.id AND a.url = ?
+                  ))
                 LIMIT 1
                 """,
-                (slice_id, canonical_url, raw_url),
+                (slice_id, canonical_url, raw_url, canonical_url),
             ).fetchone()
 
             if not row:

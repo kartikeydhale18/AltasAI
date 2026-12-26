@@ -1,4 +1,5 @@
-"""Site-independent retrieval cues for searches without a publisher filter."""
+"""Retrieval cues for searches without a publisher filter."""
+import re
 from urllib.parse import urlsplit
 
 from app.services.search_intent import expand_query, query_terms, words
@@ -16,6 +17,10 @@ def discovery_query(query: str, role: str | None) -> str:
     terms = words(query)
     if terms & COMMUNITY or '"' in query or '“' in query:
         return query
+    # Regional AWS pages can have English search titles. Ask for the default
+    # price list only on bare product queries, preserving regional qualifiers.
+    if re.fullmatch(r"AWS\s+[a-z0-9-]+\s+pricing", query.strip(), re.I | re.ASCII) and len(query) <= 360:
+        return f"{query.strip()} English site:aws.amazon.com official"
     base = expand_query(query, None)
     if "official" in terms:
         return base

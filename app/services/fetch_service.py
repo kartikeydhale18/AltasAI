@@ -70,7 +70,7 @@ class FetchService:
                         return FetchedPage(
                             final_url=str(response.url),
                             status_code=response.status_code,
-                            content_type=content_type,
+                            content_type=response.headers["content-type"],
                             body=bytes(body),
                             fetched_at=datetime.now(timezone.utc).isoformat(),
                         )

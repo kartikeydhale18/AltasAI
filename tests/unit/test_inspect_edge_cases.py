@@ -200,3 +200,96 @@ def test_relevance_ranking_happens_before_200_slice_limit_and_keeps_source_url()
     assert any("needle evidence" in item.title or "needle evidence" in item.content for item in service.slices.saved)
     assert service.pages.saved_page.canonical_url == "https://example.com/docs/v18"
     assert len(response.outline) == 200
+
+
+def test_public_navigation_does_not_hide_article():
+    html = """<html><body><nav><a href="/login">Sign in</a><button>Menu</button></nav>
+    <h1>Pricing</h1><p>Requests cost five cents each.</p></body></html>"""
+    doc = ExtractionService().extract(html, "https://example.com/pricing")
+    assert any("five cents" in section["content"] for section in doc.raw_sections)
+
+
+def test_anonymous_table_outline_uses_matching_label():
+    from types import SimpleNamespace
+    from app.services.inspection_service import _outline_title
+
+    table = SimpleNamespace(kind="table", title="Table 4",
+                            content="| Revenue | 12 |\n| Total assets | 40 |")
+    assert _outline_title(table, {"assets"}) == "Table 4 — Total assets"
+
+
+def test_sidebar_membership_notice_does_not_hide_public_hours():
+    html = """<main><h1>Hours</h1><p>Open daily at 9 AM.</p>
+    <aside>Members only</aside></main>"""
+    doc = ExtractionService().extract(html, "https://example.com/hours")
+    assert "login_required" not in {code for code, _ in doc.warnings}
+    assert any("9 AM" in section["content"] for section in doc.raw_sections)
+
+
+@pytest.mark.parametrize("header_words,row_words", [(1, 532), (1, 1200), (600, 20), (530, 60)])
+def test_table_budget_includes_header_and_preserves_data(header_words, row_words):
+    from app.services.extraction_service import ExtractedDocument
+
+    header = "| " + "Metric " * header_words + "| 2025 |\n| --- | --- |"
+    row = "| " + "evidence " * row_words + "| 42 |"
+    doc = ExtractedDocument("Report", "https://example.com/report",
+                            raw_tables=[{"content": header + "\n" + row}])
+    parts = SlicingService().build_slices(1, "report", doc)
+    assert all(part.token_estimate <= 700 for part in parts)
+    if header_words == 1:
+        assert all(part.content.startswith(header) for part in parts)
+    text = " ".join(part.content for part in parts)
+    assert text.count("evidence") == row_words
+    assert text.count("Metric") >= header_words
+    assert text.count("42") == 1
+
+
+def test_fiscal_year_ranks_matching_table_before_older_report():
+    records = [SimpleNamespace(title="Balance sheet", ordinal=i,
+                               content=f"| Metric | {year} |\n| Goodwill | 42 |")
+               for i, year in enumerate((2022, 2023))]
+    assert InspectionService._rank_records(records, "FY2023 Goodwill")[0] is records[1]
+
+
+def test_merged_financial_cells_keep_later_amounts_in_their_columns():
+    html = """<table><thead><tr><td>Metric</td><td colspan="2">2024</td>
+    <td colspan="2">2023</td></tr></thead>
+    <tr><td>Assets</td><td>$</td><td>500</td><td>$</td><td>400</td></tr>
+    <tr><td>Debt</td><td colspan="2">50</td><td>$</td><td>30</td></tr></table>"""
+    table = ExtractionService().extract(html, "https://example.com").raw_tables[0]
+    assert "| Metric | 2024 |  | 2023 |  |" in table["content"]
+    assert "| Debt | 50 |  | $ | 30 |" in table["content"]
+
+
+def test_matching_table_row_label_outweighs_incidental_div_mention():
+    intro = "Total assets in the annual report are discussed in the notes. " * 2
+    html = f"""<div>{intro}</div><table><tr><th>Metric</th><th>Year</th></tr>
+    <tr><td>Total assets</td><td>4200</td></tr>
+    <tr><td>Total liabilities</td><td>300</td></tr></table>"""
+    doc = ExtractionService().extract(html, "https://example.com")
+    records = SlicingService().build_slices(1, "report", doc)
+    assert InspectionService._rank_records(records, "total assets")[0].kind == "table"
+
+
+def test_fetch_preserves_http_charset(monkeypatch):
+    client = httpx.AsyncClient
+    payload = "<p>Prix: 42 € — café.</p>".encode("cp1252")
+    transport = httpx.MockTransport(lambda req: httpx.Response(
+        200, headers={"Content-Type": 'text/html; charset="windows-1252"'}, content=payload))
+    monkeypatch.setattr(fetch_service.httpx, "AsyncClient",
+                        lambda **kwargs: client(transport=transport, **kwargs))
+    monkeypatch.setattr(fetch_service, "validate_safe_fetch_url", lambda url: url)
+    page = asyncio.run(fetch_service.FetchService().fetch("https://example.com"))
+    doc = ExtractionService().extract(page.body, page.final_url, page.content_type)
+    assert doc.raw_sections[0]["content"] == "Prix: 42 € — café."
+
+
+def test_literal_pipe_is_not_a_column_in_outline_or_split_header():
+    from app.services.inspection_service import _outline_title
+    from app.services.slicing_service import _split_table
+
+    text = "| Name | Value |\n| Café \\| lunch | 42 |"
+    record = SimpleNamespace(kind="table", title="Table 1", content=text)
+    assert _outline_title(record, {"lunch"}) == "Table 1 — Café | lunch"
+    header = "| Metric \\| unit | Value |\n| A | 42 |"
+    assert _split_table(header)[0].splitlines()[1] == "--- | ---"

@@ -122,7 +122,7 @@ def candidate(row: RawSearchResult, terms: set[str], role_terms: set[str],
     # AWS navigation tags are not safe to discard on arbitrary sites.
     aws_price = host == "aws.amazon.com" and path[-1] == "pricing"
     if aws_price:
-        ignored.update({"loc", "pg", "nc"})
+        ignored.update({"loc", "pg", "nc", "sc_channel", "icmpid"})
     pairs = parse_qsl(url.query, keep_blank_values=True)
     if aws_price and ("p", "pm") in pairs:
         ignored.update({"p", "c", "z", "amp;c", "amp;z"})
