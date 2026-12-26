@@ -8,7 +8,9 @@ from app.schemas.common import ErrorCode, ErrorDetail, ErrorResponse
 class AppError(Exception):
     """Structured application error mapped to the contract error JSON shape."""
 
-    def __init__(self, code: ErrorCode, message: str, status_code: int = 400) -> None:
+    def __init__(self, code: ErrorCode, message: str, status_code: int = 400,
+                 *, retry_after: int | None = None) -> None:
+        self.retry_after = retry_after
         super().__init__(message)
         self.code = code
         self.message = message
@@ -23,7 +25,10 @@ def _error_json(code: ErrorCode, message: str, status_code: int) -> JSONResponse
 def register_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(AppError)
     async def handle_app_error(_request: Request, exc: AppError) -> JSONResponse:
-        return _error_json(exc.code, exc.message, exc.status_code)
+        response = _error_json(exc.code, exc.message, exc.status_code)
+        if exc.retry_after is not None:
+            response.headers["Retry-After"] = str(exc.retry_after)
+        return response
 
     @app.exception_handler(NotImplementedError)
     async def handle_not_implemented(_request: Request, exc: NotImplementedError) -> JSONResponse:

@@ -12,6 +12,7 @@ class RawSearchResult:
     date: str | None = None
     source_name: str = ""
     raw_score: float | None = None
+    batch_rank: int | None = None
 
 
 class SearchProvider(Protocol):
