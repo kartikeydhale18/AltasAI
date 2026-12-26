@@ -1,3 +1,5 @@
+"""SQLite persistence and lookup for extracted page slices."""
+
 from pathlib import Path
 import sqlite3
 
@@ -40,7 +42,7 @@ def _row_to_joined_page(row: sqlite3.Row) -> PageRecord:
 
 
 class SliceRepository:
-    """SQLite persistence for extracted content slices (Owner: Member 3)."""
+    """Store and resolve addressable slices."""
 
     def __init__(self, db_path: Path | None = None) -> None:
         self.db_path = db_path
@@ -90,13 +92,15 @@ class SliceRepository:
                     ),
                 )
 
+            ids = [item.slice_id for item in slices]
+            placeholders = ",".join("?" for _ in ids)
             rows = conn.execute(
-                """
+                f"""
                 SELECT * FROM slices
-                WHERE page_id = ?
+                WHERE page_id = ? AND slice_id IN ({placeholders})
                 ORDER BY ordinal ASC, id ASC
                 """,
-                (page_id,),
+                [page_id, *ids],
             ).fetchall()
 
         return [_row_to_slice(row) for row in rows]

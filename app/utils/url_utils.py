@@ -9,7 +9,8 @@ def canonicalize_url(url: str) -> str:
     Rules:
     - Strip surrounding whitespace.
     - Require http or https scheme with a non-empty hostname.
-    - Lowercase scheme and hostname.
+    - Reject URLs containing embedded username/password credentials.
+    - Lowercase scheme and hostname, and strip trailing dot from hostname.
     - Drop default ports (:80 for http, :443 for https).
     - Strip URL fragments (#...).
     - Normalize empty path to '/', and strip trailing '/' on non-root paths.
@@ -20,8 +21,10 @@ def canonicalize_url(url: str) -> str:
     scheme = parts.scheme.lower()
     if scheme not in {"http", "https"} or not parts.hostname:
         raise ValueError("URL must be a valid http:// or https:// URL.")
+    if parts.username or parts.password:
+        raise ValueError("URLs containing credentials are not supported.")
 
-    hostname = parts.hostname.lower()
+    hostname = parts.hostname.lower().rstrip(".")
     if ":" in hostname and not hostname.startswith("["):
         hostname = f"[{hostname}]"
 

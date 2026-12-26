@@ -1,3 +1,5 @@
+"""SQLite persistence for fetched pages and inspection warnings."""
+
 from pathlib import Path
 import sqlite3
 
@@ -33,8 +35,36 @@ def _row_to_warning(row: sqlite3.Row) -> WarningRecord:
     )
 
 
+def _insert_warnings_dedup(
+    conn: sqlite3.Connection,
+    page_id: int,
+    warnings: list[WarningRecord],
+) -> None:
+    for warning in warnings:
+        detail = warning.detail[:300]
+        exists = conn.execute(
+            """
+            SELECT 1 FROM warnings
+            WHERE page_id = ?
+              AND slice_id IS ?
+              AND code = ?
+              AND detail = ?
+            LIMIT 1
+            """,
+            (page_id, warning.slice_id, warning.code, detail),
+        ).fetchone()
+        if not exists:
+            conn.execute(
+                """
+                INSERT INTO warnings (page_id, slice_id, code, detail)
+                VALUES (?, ?, ?, ?)
+                """,
+                (page_id, warning.slice_id, warning.code, detail),
+            )
+
+
 class PageRepository:
-    """SQLite persistence for pages and page warnings (Owner: Member 3)."""
+    """Store page versions and their warning records."""
 
     def __init__(self, db_path: Path | None = None) -> None:
         self.db_path = db_path
@@ -137,19 +167,16 @@ class PageRepository:
                 page_id = int(cursor.lastrowid)
 
             if warnings:
-                conn.executemany(
-                    """
-                    INSERT INTO warnings (page_id, slice_id, code, detail)
-                    VALUES (?, ?, ?, ?)
-                    """,
-                    [
-                        (page_id, warning.slice_id, warning.code, warning.detail[:300])
-                        for warning in warnings
-                    ],
-                )
+                _insert_warnings_dedup(conn, page_id, warnings)
 
             saved = conn.execute("SELECT * FROM pages WHERE id = ?", (page_id,)).fetchone()
         return _row_to_page(saved)
+
+    def save_warnings(self, page_id: int, warnings: list[WarningRecord]) -> None:
+        if not warnings:
+            return
+        with get_db(self.db_path) as conn:
+            _insert_warnings_dedup(conn, page_id, warnings)
 
     def get_warnings(self, page_id: int, slice_id: str | None = None) -> list[WarningRecord]:
         with get_db(self.db_path) as conn:
