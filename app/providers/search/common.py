@@ -24,7 +24,7 @@ async def read_body(response: httpx.Response) -> bytes:
     return bytes(body)
 
 
-def parse_results(payload, base: str = "") -> list[RawSearchResult]:
+def parse_results(payload, base: str = "", *, provider_scores: bool = False) -> list[RawSearchResult]:
     rows = payload.get("results") if isinstance(payload, dict) else payload
     if not isinstance(rows, list):
         raise AppError("internal", "Invalid search response.", 502)
@@ -40,7 +40,11 @@ def parse_results(payload, base: str = "") -> list[RawSearchResult]:
             url = urljoin(base, link)
         except ValueError:
             continue
+        score = row.get("score") if provider_scores else None
+        if type(score) not in (int, float) or not 0 <= score <= 1:
+            score = None
         results.append(RawSearchResult(
+            raw_score=score,
             url=url, title=fields.get("title", ""),
             snippet=fields.get("snippet") or fields.get("content", ""),
             date=fields.get("date") or fields.get("published_date"),
