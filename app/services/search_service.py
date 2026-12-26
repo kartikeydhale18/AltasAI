@@ -118,7 +118,9 @@ class SearchService:
             if results and uncovered:
                 covered = words(result.title + " " + host + urlsplit(result.url).path)
                 novelty = 0.12 * len(covered & uncovered) / len(uncovered)
-            return score + novelty - 0.015 * min(3, counts[host])
+            # Displayed trust determines position. Other ranking signals only
+            # decide the order among results with the same trust score.
+            return result.trust, score + novelty - 0.015 * min(3, counts[host])
 
         while remaining:
             index = max(range(len(remaining)), key=lambda i: priority(remaining[i]))
