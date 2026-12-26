@@ -1,10 +1,15 @@
+from fastapi import Request
+
 from app.services.inspection_service import InspectionService
 from app.services.retrieval_service import RetrievalService
 from app.services.search_service import SearchService
 
 
-def get_search_service() -> SearchService:
-    return SearchService()
+async def get_search_service(request: Request) -> SearchService:
+    state = request.app.state
+    if not hasattr(state, "search_service"):
+        state.search_service = SearchService()
+    return state.search_service
 
 
 def get_inspection_service() -> InspectionService:

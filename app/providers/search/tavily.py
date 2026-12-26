@@ -8,6 +8,7 @@ from app.services.search_constraints import Constraints
 from app.services.search_intent import expand_query, preferred_domains, words
 
 from app.api.error_handlers import AppError
+from app.providers.search.cooldown import ProviderCooldown, retry_seconds
 from app.providers.search.cpp import DOMAINS, reference_topic, vector_topics
 from app.providers.search.base import RawSearchResult
 from app.providers.search.common import parse_results, read_body
@@ -15,7 +16,9 @@ from app.providers.search.common import parse_results, read_body
 
 class TavilySearchProvider:
     def __init__(self, api_key: str, timeout_seconds: float = 15.0,
-                 max_age_days: int | None = None) -> None:
+                 max_age_days: int | None = None, *,
+                 cooldown: ProviderCooldown | None = None) -> None:
+        self.cooldown = cooldown or ProviderCooldown()
         self.api_key = api_key
         self.max_age_days = max_age_days
         self.timeout_seconds = timeout_seconds
@@ -23,6 +26,7 @@ class TavilySearchProvider:
     async def search(self, query: str, role: str | None = None) -> list[RawSearchResult]:
         if not self.api_key:
             raise AppError("unsupported", "Tavily is not configured.", 503)
+        self.cooldown.check()
         payload = {"query": expand_query(query, role), "max_results": 20,
                    "include_raw_content": False}
         if self.max_age_days:
@@ -46,11 +50,14 @@ class TavilySearchProvider:
             attempts.append({})
         async with httpx.AsyncClient(timeout=self.timeout_seconds, trust_env=False) as client:
             async def fetch(options):
+                self.cooldown.check()
                 async with client.stream(
                     "POST", "https://api.tavily.com/search",
                     headers={"Authorization": f"Bearer {self.api_key}"},
                     json={**payload, **options},
                 ) as response:
+                    if response.status_code == 429:
+                        self.cooldown.check(retry_seconds(response.headers.get("Retry-After")))
                     return parse_results(json.loads(await read_body(response)))
 
             topics = vector_topics(query)
@@ -59,6 +66,9 @@ class TavilySearchProvider:
                     fetch({"query": topic + " C++ reference", "include_domains": list(DOMAINS),
                            "max_results": 10}) for topic in topics
                 ), return_exceptions=True)
+                for batch in batches:
+                    if isinstance(batch, AppError) and batch.retry_after is not None:
+                        raise batch
                 references = [row for batch in batches if isinstance(batch, list)
                               for row in batch if reference_topic(row.url) in topics]
                 if all(any(reference_topic(r.url) == t for r in references) for t in topics):

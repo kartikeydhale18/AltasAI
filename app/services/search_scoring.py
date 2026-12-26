@@ -1,7 +1,7 @@
 import ipaddress
 import re
 from datetime import date
-from urllib.parse import parse_qsl, urlsplit
+from urllib.parse import parse_qsl, unquote, urlsplit
 
 from rank_bm25 import BM25Plus
 
@@ -16,7 +16,7 @@ from app.utils.dates import normalized_date
 
 
 def candidate(row: RawSearchResult, terms: set[str], role_terms: set[str],
-              today: date, max_age: int | None):
+              today: date, max_age: int | None, *, related: set[str] | None = None):
     if len(row.url) > 4096 or re.search(r"[\s\\\x00-\x1f]", row.url):
         return None
     try:
@@ -43,9 +43,15 @@ def candidate(row: RawSearchResult, terms: set[str], role_terms: set[str],
     heading = words(title + " " + host + url.path)
     text = heading | words(row.snippet[:2000])
     matches = sorted(terms & text)
-    if not matches:
+    inferred = (related or set()) & text
+    # An inferred product plus a matching task can identify a terse reference title.
+    if not matches and not {"s3", "pricing"} <= inferred:
         return None
     relevance = (0.75 * len(matches) + 0.25 * len(terms & heading)) / len(terms)
+    if related:
+        # Preserve literal evidence as the main part of the relevance score.
+        concept_score = (len(inferred) + len(inferred & heading)) / (2 * len(related))
+        relevance = 0.6 * relevance + 0.4 * concept_score
     # Give partial credit to billing language without claiming an exact match.
     pricing_related = ("pricing" in terms and "pricing" not in text
                        and bool(heading & {"billing", "rates", "costs", "prices"}))
@@ -61,7 +67,7 @@ def candidate(row: RawSearchResult, terms: set[str], role_terms: set[str],
     if role_terms and not role_hits:
         relevance *= 0.8
     fresh = 0.35 if age is None else 1 / (1 + age / 365)
-    signals = assess_source(url, terms, title, row.snippet, stamp is not None, stuffed)
+    signals = assess_source(url, terms | inferred, title, row.snippet, stamp is not None, stuffed)
     trust = signals.trust
     if signals.promotional or stuffed:
         relevance *= 0.65
@@ -70,25 +76,37 @@ def candidate(row: RawSearchResult, terms: set[str], role_terms: set[str],
         relevance *= 0.65
     if url.path.rstrip("/").endswith("/search"):
         relevance *= 0.4
+    if "server-side-test" in url.path or (
+        "marketplace" in url.path.split("/") and "marketplace" not in terms
+    ):
+        relevance *= 0.55
+    if "enterprise-server@" in unquote(row.url).casefold() and "enterprise" not in terms:
+        relevance *= 0.55
+    if host == "docs.github.com" and url.path.startswith("/api/article"):
+        relevance *= 0.5
+    if related and "s3" in related and "s3" not in heading:
+        relevance *= 0.65
     cfg = get_settings()
     score = (cfg.weight_relevance * relevance + cfg.weight_trust * trust
              + cfg.weight_freshness * fresh + cfg.weight_role * role_score)
     # Prefer a direct product price list over related products and commentary.
     path = url.path.lower().strip("/").split("/")
-    products = terms - {"pricing", "cost", "costs", "price", "billing"}
+    products = (terms | inferred) - {"pricing", "cost", "costs", "price", "billing"}
     direct_price = (
         signals.publisher and not signals.promotional and not stuffed
-        and "pricing" in (terms | role_terms) and path[-1] == "pricing"
+        and "pricing" in (terms | role_terms | inferred) and path[-1] == "pricing"
         and bool(products.intersection(path[:-1] + [host.split(".")[0]]))
         and len(path) <= 3
     )
     if direct_price:
-        score += cfg.weight_relevance * 0.18
+        score += cfg.weight_relevance * (0.35 if "pricing" in inferred else 0.18)
         if host == "aws.amazon.com" and len(path) == 3 and path[0] not in terms:
             # Prefer the default AWS price list unless a locale was requested.
             if re.fullmatch(r"[a-z]{2}", path[0]):
                 score -= cfg.weight_relevance * 0.15
-    reasons = ["Matches " + ", ".join(matches[:5])]
+    reasons = ["Matches " + ", ".join(matches[:5])] if matches else []
+    if inferred:
+        reasons.append("related terms " + ", ".join(sorted(inferred)))
     if direct_price:
         reasons.append("product pricing URL")
     if pricing_related:
@@ -105,14 +123,23 @@ def candidate(row: RawSearchResult, terms: set[str], role_terms: set[str],
     aws_price = host == "aws.amazon.com" and path[-1] == "pricing"
     if aws_price:
         ignored.update({"loc", "pg", "nc"})
+    pairs = parse_qsl(url.query, keep_blank_values=True)
+    if aws_price and ("p", "pm") in pairs:
+        ignored.update({"p", "c", "z", "amp;c", "amp;z"})
     params = tuple(sorted(
-        (k, v) for k, v in parse_qsl(url.query, keep_blank_values=True)
+        (k, v) for k, v in pairs
         if k.lower() not in ignored and not k.lower().startswith("utm_")
         and not (aws_price and k == "source" and v.startswith("post_page-"))
     ))
     route = url.fragment if url.fragment.startswith(("/", "!/")) else ""
+    identity = url.path.rstrip("/")
+    if host == "docs.github.com":
+        if identity.startswith("/en/"):
+            identity = identity[3:]
+        if not terms & {"markdown", "md"}:
+            identity = identity.removesuffix(".md")
     key = (url.scheme, host, url.port or (443 if url.scheme == "https" else 80),
-           url.path.rstrip("/"), params, route)
+           identity, params, route)
     return key, score, result
 
 

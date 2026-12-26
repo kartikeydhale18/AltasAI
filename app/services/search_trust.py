@@ -55,6 +55,13 @@ def assess_source(url, terms: set[str], title: str, snippet: str,
         if len(overlap) >= 2:
             trust += 0.06
             reasons.append("reference path and matching snippet terms")
+            # A label match is weak evidence, never a verified publisher identity.
+            generic = {"docs", "developer", "developers", "cloud", "storage", "service",
+                       "guide", "guides", "manual", "reference", "example", "support"}
+            project = (overlap & set(host.split(".")[:-1])) - generic
+            if not promotional and not stuffed and any(len(t) >= 4 for t in project):
+                trust += 0.08
+                reasons.append("query term matches host label")
     if promotional or stuffed:
         trust -= 0.4
     if promotional:

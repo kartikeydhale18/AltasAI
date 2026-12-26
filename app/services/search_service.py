@@ -8,17 +8,21 @@ import httpx
 
 from app.api.error_handlers import AppError
 from app.config import get_settings
+from app.providers.search.cooldown import ProviderCooldown
 from app.providers.search.cpp import reference_topic, vector_topics
 from app.providers.search.supplied_url import SuppliedSearchURLProvider
 from app.providers.search.tavily import TavilySearchProvider
 from app.schemas.common import MAX_FIND_RESPONSE_BYTES
 from app.schemas.find import FindResponse, FindResult, FreshnessFilter, SearchSource
 from app.services.search_constraints import Constraints
-from app.services.search_intent import role_keywords, words
+from app.services.search_intent import query_terms, related_terms, role_keywords, words
 from app.services.search_scoring import bm25_scores, candidate
 
 
 class SearchService:
+    def __init__(self):
+        self.cooldown = ProviderCooldown()
+
     async def find_sources(
         self,
         query: str,
@@ -32,7 +36,8 @@ class SearchService:
         try:
             provider = (SuppliedSearchURLProvider(source.search_url, cfg.http_timeout_seconds)
                         if source else TavilySearchProvider(cfg.tavily_api_key, cfg.http_timeout_seconds,
-                                                     freshness.max_age_days if freshness else None))
+                                                     freshness.max_age_days if freshness else None,
+                                                     cooldown=self.cooldown))
             async with asyncio.timeout(cfg.http_timeout_seconds):
                 rows = await provider.search(query, role)
         except (httpx.HTTPError, httpx.InvalidURL, OSError, ValueError) as exc:
@@ -40,7 +45,8 @@ class SearchService:
 
         constraints = Constraints.parse(query)
         topics = vector_topics(query)
-        terms = words(query)
+        terms = query_terms(query)
+        related = set(related_terms(query))
         comparison = bool(terms & {"vs", "versus", "compare", "comparison"})
         if comparison:
             terms = terms - {"vs", "versus", "compare", "comparison", "for", "and"} or terms
@@ -54,7 +60,7 @@ class SearchService:
         best = {}
         for row in rows:
             item = candidate(row, terms, role_terms, today,
-                             freshness.max_age_days if freshness else None)
+                             freshness.max_age_days if freshness else None, related=related)
             if item:
                 key, score, result = item
                 score += constraints.adjust(result, row.snippet, terms)
@@ -76,7 +82,7 @@ class SearchService:
                 if previous is None or (score, -len(result.url)) > (previous[0], -len(previous[1].url)):
                     best[key] = score, result, row
 
-        lexical = bm25_scores([row for _, _, row in best.values()], terms)
+        lexical = bm25_scores([row for _, _, row in best.values()], terms | related)
         # A bounded boost breaks close ties without overriding role or trust signals.
         ranked = [
             (score + cfg.weight_relevance * 0.15 * boost, result)

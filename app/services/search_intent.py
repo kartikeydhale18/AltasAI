@@ -14,7 +14,7 @@ PUBLISHERS = {
     "azure": ("azure.microsoft.com", "learn.microsoft.com"),
     "kubernetes": ("kubernetes.io",), "postgresql": ("postgresql.org",),
     "docker": ("docker.com",), "github": ("docs.github.com",),
-    "stripe": ("stripe.com",), "redis": ("redis.io",),
+    "stripe": ("stripe.com",), "redis": ("redis.io",), "git": ("git-scm.com",),
 }
 
 
@@ -46,12 +46,26 @@ def role_keywords(role: str | None) -> list[str]:
 
 
 def expand_query(query: str, role: str | None) -> str:
+    original = query
     terms = words(query)
     extras = [k for k in role_keywords(role) if k not in terms][:3]
     if terms & PUBLISHERS.keys() and terms & {"release", "releases", "changelog"}:
         extras.append("official")
-    expanded = " ".join([query, *extras])
-    return expanded if len(expanded) <= 400 else query
+    related = related_terms(query)
+    if related:
+        # Compress only plain questions. Preserve quantities, identifiers and negations.
+        keep = query_terms(query) - {"many", "much", "make", "will"}
+        if "s3" in related:
+            keep -= {"store", "files", "cost"}
+        if "limits" in related:
+            keep.discard("calls")
+        if "terabyte" in keep:
+            keep.remove("terabyte")
+            related.append("TB")
+        if not re.search(r"[.:/+#_]", query) and not terms & {"not", "without", "except", "no"}:
+            query = " ".join(t for t in tokens(query) if t in keep)
+    expanded = " ".join([query, *dict.fromkeys(related + extras)]).strip()
+    return expanded if len(expanded) <= 400 else original
 
 
 def publisher_match(host: str, terms: set[str]) -> bool:
@@ -61,9 +75,52 @@ def publisher_match(host: str, terms: set[str]) -> bool:
 
 def preferred_domains(query: str, role: str | None) -> list[str]:
     terms = words(query)
+    related = set(related_terms(query))
+    terms.update(related)
     publishers = terms & PUBLISHERS.keys()
     if len(publishers) != 1 or terms & {"vs", "alternatives", "reviews", "comparison", "reddit"}:
         return []
-    if not role_keywords(role) and not terms & {"release", "releases", "changelog", "official"}:
+    if not related and not role_keywords(role) and not terms & {"release", "releases", "changelog", "official"}:
         return []
     return list(PUBLISHERS[publishers.pop()])
+
+
+QUESTION = re.compile(r"^\s*(?:how|what|when|where|why|which|can|could|do|does|is)\b", re.I)
+FILLER = set("how what when where why which can could do does did will would should is are "
+             "a an the i me my we our you your it to of on in with for by from".split())
+
+
+def query_terms(query: str) -> set[str]:
+    """Keep literal and code queries intact, including negation and version numbers."""
+    terms = words(query)
+    if QUESTION.search(query) and not any(c in query for c in '"“”'):
+        return terms - FILLER or terms
+    return terms
+
+
+def related_terms(query: str) -> list[str]:
+    """Small, context-dependent vocabulary for common developer questions."""
+    if not QUESTION.search(query) or any(c in query for c in '"“”'):
+        return []
+    text = query.casefold()
+    terms = words(text)
+    if terms & {"without", "not", "except", "excluding", "no"}:
+        return []
+    extra = []
+    if terms & {"cost", "costs", "pay", "price", "charges", "fees"}:
+        extra.append("pricing")
+    if (terms & {"amazon", "aws"} and terms & {"store", "storage", "storing"}
+            and terms & {"files", "objects", "buckets", "object"}
+            and not terms & {"photos", "drive", "efs", "ebs", "glacier", "retail", "seller"}):
+        extra.extend(["aws", "s3", "storage"])
+    if ("api" in terms and terms & {"calls", "requests"}
+            and ("how many" in text or "per" in terms)):
+        extra.extend(["rate", "limits"])
+    if terms & {"cloud", "network", "bandwidth"} and terms & {"data", "traffic"} and (
+            "out of" in text or "outbound" in terms):
+        extra.append("egress")
+    if "git" in terms and terms & {"commit", "commits"} and "undo" in terms:
+        extra.extend(["revert", "reset"])
+    if "deleted" in terms and ("get back" in text or "recover" in terms):
+        extra.append("restore")
+    return [word for word in extra if word not in terms]
