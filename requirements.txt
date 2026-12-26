@@ -4,6 +4,7 @@ httpx
 beautifulsoup4
 lxml
 trafilatura
+pypdf
 rank-bm25
 pydantic-settings
 python-dotenv

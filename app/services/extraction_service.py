@@ -1,7 +1,9 @@
 """Extract ordered sections, tables, and chart labels from HTML."""
 
 from dataclasses import dataclass, field
+from io import BytesIO
 from urllib.parse import urljoin
+from urllib.parse import urlsplit
 
 from bs4 import BeautifulSoup, Tag
 
@@ -51,10 +53,28 @@ def _table_text(table: Tag) -> str:
 
 
 class ExtractionService:
-    """Extract semantic page content, using Trafilatura when DOM text is sparse."""
+    """Extract HTML, XML, text, Markdown, and searchable PDF content."""
 
-    def extract(self, html: str, url: str) -> ExtractedDocument:
-        soup = BeautifulSoup(html, "lxml")
+    def extract(self, html: str | bytes, url: str, content_type: str = "text/html") -> ExtractedDocument:
+        media_type = content_type.split(";", 1)[0].strip().lower()
+        if media_type == "application/pdf":
+            return self._extract_pdf(html if isinstance(html, bytes) else html.encode("latin-1", errors="replace"), url)
+        text = html.decode("utf-8", errors="replace") if isinstance(html, bytes) else html
+        if media_type in {"text/plain", "text/markdown", "text/x-markdown"}:
+            return self._extract_plain_text(text, url, markdown=media_type != "text/plain")
+
+        # Explicit XML mode avoids BeautifulSoup's HTML/XML ambiguity warning.
+        soup = BeautifulSoup(text, "xml" if media_type in {"application/xml", "text/xml"} else "lxml")
+        initial_text = _clean_text(soup.get_text(" ", strip=True)).lower()
+        has_signin_language = any(term in initial_text for term in (
+            "sign in", "log in", "login required", "please log in", "please sign in", "sign-in required"
+        ))
+        has_gate_signal = (
+            soup.select_one("input[type='password']") is not None
+            or soup.select_one("form[action*='login'], form[action*='signin'], button, a[href*='login'], a[href*='signin']") is not None
+            or any(term in initial_text for term in ("subscribers only", "members only", "continue reading", "subscribe to continue"))
+        )
+        login_page = has_signin_language and has_gate_signal
         hidden_text: list[str] = []
         for node in soup.select("script, style, noscript, template, svg"):
             node.decompose()
@@ -125,6 +145,14 @@ class ExtractionService:
             if caption or label:
                 charts.append({"title": caption or label or f"Figure {ordinal + 1}", "content": "Chart or figure: " + " — ".join(x for x in (caption, label) if x), "path": f"figure:{ordinal + 1}"})
 
+        # Accessible charts are sometimes rendered without a <figure> wrapper.
+        for ordinal, graphic in enumerate(root.select("[role='img'][aria-label], canvas[aria-label]")):
+            if graphic.find_parent("figure"):
+                continue
+            label = _clean_text(graphic.get("aria-label", ""))
+            if label:
+                charts.append({"title": label, "content": f"Chart or figure: {label}", "path": f"graphic:{ordinal + 1}"})
+
         warnings: list[tuple[str, str]] = []
         if not normalized_sections and not tables and not charts:
             try:
@@ -137,7 +165,74 @@ class ExtractionService:
                 warnings.append(("partial", "Page content was recovered with the article text fallback."))
             else:
                 warnings.append(("partial", "No readable page content could be extracted."))
+        if login_page:
+            normalized_sections = []
+            tables = []
+            charts = []
+            warnings = [("login_required", "This page appears to require sign-in; its protected content was not available.")]
         suspicious = detect_injection_warning("\n".join([*hidden_text, *(s["content"] for s in normalized_sections), *(t["content"] for t in tables)]))
         if suspicious:
             warnings.append(("injection", suspicious))
         return ExtractedDocument(title, canonical_url, published, modified, normalized_sections, tables, charts, warnings)
+
+    def _extract_plain_text(self, text: str, url: str, markdown: bool) -> ExtractedDocument:
+        path_title = urlsplit(url).path.rstrip("/").rsplit("/", 1)[-1]
+        title = path_title or "Document"
+        lines = text.splitlines()
+        sections: list[dict] = []
+        tables: list[dict] = []
+        current_title = title
+        current_path = "text:main"
+        paragraph_lines: list[str] = []
+        ordinal = 0
+
+        def flush() -> None:
+            content = "\n".join(paragraph_lines).strip()
+            if content:
+                sections.append({"title": current_title, "content": content, "path": current_path, "level": 1})
+            paragraph_lines.clear()
+
+        index = 0
+        while index < len(lines):
+            line = lines[index].strip()
+            if markdown and line.startswith("#"):
+                flush()
+                current_title = line.lstrip("# ").strip() or title
+                current_path = f"md:{ordinal}:{current_title}"
+                ordinal += 1
+                index += 1
+                continue
+            if markdown and "|" in line and index + 1 < len(lines) and set(lines[index + 1].strip()) <= set("|:- "):
+                flush()
+                table_lines = [line, lines[index + 1].strip()]
+                index += 2
+                while index < len(lines) and "|" in lines[index]:
+                    table_lines.append(lines[index].strip())
+                    index += 1
+                tables.append({"title": current_title or f"Table {len(tables) + 1}", "content": "\n".join(table_lines), "path": f"md-table:{len(tables) + 1}"})
+                continue
+            if line:
+                paragraph_lines.append(line)
+            else:
+                flush()
+            index += 1
+        flush()
+        warnings = [] if sections or tables else [("partial", "No readable document text could be extracted.")]
+        return ExtractedDocument(title, url, raw_sections=sections, raw_tables=tables, warnings=warnings)
+
+    def _extract_pdf(self, payload: bytes, url: str) -> ExtractedDocument:
+        try:
+            from pypdf import PdfReader
+
+            reader = PdfReader(BytesIO(payload))
+            metadata_title = str(reader.metadata.title).strip() if reader.metadata and reader.metadata.title else ""
+            title = metadata_title or urlsplit(url).path.rstrip("/").rsplit("/", 1)[-1] or "PDF document"
+            sections = []
+            for page_number, page in enumerate(reader.pages, start=1):
+                content = (page.extract_text() or "").strip()
+                if content:
+                    sections.append({"title": f"{title} — page {page_number}", "content": content, "path": f"pdf:page:{page_number}", "level": 1})
+            warnings = [] if sections else [("partial", "The PDF contains no extractable text; it may be scanned or image-only.")]
+            return ExtractedDocument(title, url, raw_sections=sections, warnings=warnings)
+        except Exception:
+            return ExtractedDocument("PDF document", url, warnings=[("partial", "The PDF could not be parsed into searchable text.")])

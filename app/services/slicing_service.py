@@ -7,6 +7,68 @@ from app.services.extraction_service import ExtractedDocument
 from app.utils.hashing import make_slice_id, sha256_hex
 from app.utils.token_estimator import estimate_tokens
 
+MAX_SLICE_TOKENS = 700
+MAX_SLICE_WORDS = MAX_SLICE_TOKENS // 1.3
+
+
+def _split_long_text(text: str, max_words: int = int(MAX_SLICE_WORDS)) -> list[str]:
+    """Split at paragraph boundaries, then words if a single paragraph is too large."""
+    paragraphs = [part.strip() for part in text.split("\n\n") if part.strip()]
+    groups: list[str] = []
+    current: list[str] = []
+    current_words = 0
+    for paragraph in paragraphs:
+        words = paragraph.split()
+        if len(words) > max_words:
+            if current:
+                groups.append("\n\n".join(current))
+                current, current_words = [], 0
+            for start in range(0, len(words), max_words):
+                groups.append(" ".join(words[start:start + max_words]))
+        elif current and current_words + len(words) > max_words:
+            groups.append("\n\n".join(current))
+            current, current_words = [paragraph], len(words)
+        else:
+            current.append(paragraph)
+            current_words += len(words)
+    if current:
+        groups.append("\n\n".join(current))
+    return groups
+
+
+def _split_table(text: str, max_words: int = int(MAX_SLICE_WORDS)) -> list[str]:
+    """Split pipe-delimited tables by rows and repeat their header in each part."""
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if len(lines) < 3:
+        return _split_long_text(text, max_words)
+    if all(char in "|:- " for char in lines[1]):
+        header = lines[:2]
+        rows = lines[2:]
+    else:
+        columns = max(1, lines[0].count("|") - 1)
+        header = [lines[0], " | ".join(["---"] * columns)]
+        rows = lines[1:]
+    parts: list[str] = []
+    grouped: list[str] = []
+    words = sum(len(line.split()) for line in header)
+    for row in rows:
+        row_words = len(row.split())
+        if grouped and words + row_words > max_words:
+            parts.append("\n".join([*header, *grouped]))
+            grouped, words = [], sum(len(line.split()) for line in header)
+        if row_words > max_words:
+            if grouped:
+                parts.append("\n".join([*header, *grouped]))
+                grouped, words = [], sum(len(line.split()) for line in header)
+            chunks = _split_long_text(row, max_words=max(1, max_words - sum(len(line.split()) for line in header)))
+            parts.extend("\n".join([*header, chunk]) for chunk in chunks)
+        else:
+            grouped.append(row)
+            words += row_words
+    if grouped or not parts:
+        parts.append("\n".join([*header, *grouped]))
+    return parts
+
 
 class SlicingService:
     """Build deterministic section, table, and chart slice records."""
@@ -29,17 +91,27 @@ class SlicingService:
             if not content:
                 continue
             structural_path = str(item.get("path", f"{kind}:{ordinal + 1}"))
-            slice_id = make_slice_id(document.canonical_url, page_content_hash, kind, structural_path, ordinal)
-            slices.append(SliceRecord(
-                page_id=page_id,
-                slice_id=slice_id,
-                kind=kind,
-                title=title,
-                content=content,
-                token_estimate=estimate_tokens(content),
-                content_hash=sha256_hex(content),
-                created_at=created_at,
-                structural_path=structural_path,
-                ordinal=ordinal,
-            ))
+            if kind == "section" and estimate_tokens(content) > MAX_SLICE_TOKENS:
+                chunks = _split_long_text(content)
+            elif kind == "table" and estimate_tokens(content) > MAX_SLICE_TOKENS:
+                chunks = _split_table(content)
+            else:
+                chunks = [content]
+            for part_number, chunk in enumerate(chunks, start=1):
+                part_path = f"{structural_path}:part:{part_number}" if len(chunks) > 1 else structural_path
+                part_title = f"{title} (part {part_number}/{len(chunks)})" if len(chunks) > 1 else title
+                part_ordinal = len(slices)
+                slice_id = make_slice_id(document.canonical_url, page_content_hash, kind, part_path, part_ordinal)
+                slices.append(SliceRecord(
+                    page_id=page_id,
+                    slice_id=slice_id,
+                    kind=kind,
+                    title=part_title,
+                    content=chunk,
+                    token_estimate=estimate_tokens(chunk),
+                    content_hash=sha256_hex(chunk),
+                    created_at=created_at,
+                    structural_path=part_path,
+                    ordinal=part_ordinal,
+                ))
         return slices
