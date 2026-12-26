@@ -342,3 +342,80 @@ def test_open_warns_when_slice_belongs_to_superseded_page_version(tmp_path: Path
     assert new_data["date"] == "2025-01-22"
     assert new_data["warnings"] == []
 
+
+def test_open_resolves_original_url_when_page_canonical_url_differs(tmp_path: Path) -> None:
+    client, page_repo, slice_repo = _make_client(tmp_path / "open.db")
+    orig_url = "https://developers.cloudflare.com/workers/platform/pricing?refer=tracker"
+    canon_url = "https://developers.cloudflare.com/workers/platform/pricing"
+
+    page = page_repo.save_page(
+        PageRecord(
+            canonical_url=canon_url,
+            original_url=orig_url,
+            title="Pricing",
+            fetched_at="2026-12-26T12:00:00Z",
+            content_hash="hash_cf",
+            http_status=200,
+            content_type="text/html",
+            extractor_version="1.0",
+            status="success",
+        )
+    )
+    assert page.id is not None
+    slice_repo.save_slices(
+        page.id,
+        [
+            SliceRecord(
+                page_id=page.id,
+                slice_id="s_cf_logs",
+                kind="section",
+                title="Workers Logs",
+                content="Workers Logs pricing details.",
+                token_estimate=5,
+                structural_path="h2:workers-logs",
+                ordinal=0,
+                content_hash="sh_cf",
+                created_at="2026-12-26T12:00:00Z",
+            )
+        ],
+    )
+
+    # Exact original_url from /find -> /inspect
+    hit_orig = client.post(
+        "/open",
+        json={"contract": "agent-search/1", "url": orig_url, "slice_id": "s_cf_logs"},
+    )
+    assert hit_orig.status_code == 200
+    assert hit_orig.json()["slice_id"] == "s_cf_logs"
+    assert hit_orig.json()["content"] == "Workers Logs pricing details."
+
+    # Canonicalized variant of original_url (uppercase host + fragment)
+    hit_norm = client.post(
+        "/open",
+        json={
+            "contract": "agent-search/1",
+            "url": "https://DEVELOPERS.CLOUDFLARE.COM:443/workers/platform/pricing/?refer=tracker#logs",
+            "slice_id": "s_cf_logs",
+        },
+    )
+    assert hit_norm.status_code == 200
+
+    # Canonical URL itself also works
+    hit_canon = client.post(
+        "/open",
+        json={"contract": "agent-search/1", "url": canon_url, "slice_id": "s_cf_logs"},
+    )
+    assert hit_canon.status_code == 200
+
+    # Unrelated URL is still rejected with 404
+    miss = client.post(
+        "/open",
+        json={
+            "contract": "agent-search/1",
+            "url": "https://other.example/workers/platform/pricing",
+            "slice_id": "s_cf_logs",
+        },
+    )
+    assert miss.status_code == 404
+    assert miss.json()["error"]["code"] == "not_found"
+

@@ -34,7 +34,10 @@ class FetchService:
                 headers={"User-Agent": settings.user_agent, "Accept": "text/html,application/xhtml+xml"},
             ) as client:
                 for redirect_count in range(settings.http_max_redirects + 1):
-                    validate_safe_fetch_url(current_url)
+                    try:
+                        validate_safe_fetch_url(current_url)
+                    except ValueError as exc:
+                        raise AppError("blocked", str(exc), 403) from None
                     async with client.stream("GET", current_url) as response:
                         if response.status_code in {301, 302, 303, 307, 308}:
                             location = response.headers.get("location")

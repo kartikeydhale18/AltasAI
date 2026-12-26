@@ -4,7 +4,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 
 from app.api.error_handlers import register_error_handlers
-from app.api.routes import find, inspect, open as open_route
+from app.api.routes import find, inspect, open as open_route, ui
 from app.config import get_settings
 from app.database.db import init_db
 
@@ -28,6 +28,7 @@ def create_app() -> FastAPI:
     application.include_router(find.router, tags=["find"])
     application.include_router(inspect.router, tags=["inspect"])
     application.include_router(open_route.router, tags=["open"])
+    application.include_router(ui.router)
     return application
 
 

@@ -101,7 +101,9 @@ class RetrievalService:
         except ValueError as exc:
             raise AppError(code="unsupported", message=str(exc), status_code=400) from exc
 
-        found = self.slice_repository.get_slice_with_page(canonical_url, slice_id)
+        found = self.slice_repository.get_slice_with_page(
+            canonical_url, slice_id, original_url=url
+        )
         if found is None:
             raise AppError(
                 code="not_found",
@@ -120,7 +122,7 @@ class RetrievalService:
             for w in page_warnings
         ]
 
-        latest_page = self.page_repository.get_latest_by_url(canonical_url)
+        latest_page = self.page_repository.get_latest_by_url(page_record.canonical_url)
         if (
             latest_page is not None
             and page_record.id is not None

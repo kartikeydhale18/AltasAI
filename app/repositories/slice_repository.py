@@ -6,6 +6,7 @@ import sqlite3
 from app.database.db import get_db
 from app.models.page import PageRecord
 from app.models.slice import SliceRecord
+from app.utils.url_utils import canonicalize_url
 
 
 def _row_to_slice(row: sqlite3.Row) -> SliceRecord:
@@ -117,23 +118,16 @@ class SliceRepository:
             ).fetchall()
         return [_row_to_slice(row) for row in rows]
 
-    def get_by_url_and_slice_id(self, canonical_url: str, slice_id: str) -> SliceRecord | None:
-        with get_db(self.db_path) as conn:
-            row = conn.execute(
-                """
-                SELECT s.*
-                FROM slices s
-                INNER JOIN pages p ON s.page_id = p.id
-                WHERE p.canonical_url = ? AND s.slice_id = ?
-                LIMIT 1
-                """,
-                (canonical_url, slice_id),
-            ).fetchone()
-        return _row_to_slice(row) if row else None
+    def get_by_url_and_slice_id(
+        self, canonical_url: str, slice_id: str, original_url: str | None = None
+    ) -> SliceRecord | None:
+        found = self.get_slice_with_page(canonical_url, slice_id, original_url=original_url)
+        return found[0] if found else None
 
     def get_slice_with_page(
-        self, canonical_url: str, slice_id: str
+        self, canonical_url: str, slice_id: str, original_url: str | None = None
     ) -> tuple[SliceRecord, PageRecord] | None:
+        raw_url = (original_url or canonical_url).strip()
         with get_db(self.db_path) as conn:
             row = conn.execute(
                 """
@@ -163,11 +157,56 @@ class SliceRepository:
                     p.status AS p_status
                 FROM slices s
                 INNER JOIN pages p ON s.page_id = p.id
-                WHERE p.canonical_url = ? AND s.slice_id = ?
+                WHERE s.slice_id = ?
+                  AND (p.canonical_url = ? OR p.original_url = ?)
                 LIMIT 1
                 """,
-                (canonical_url, slice_id),
+                (slice_id, canonical_url, raw_url),
             ).fetchone()
+
+            if not row:
+                # Handle pages saved with a different <link rel="canonical"> or redirect URL
+                # when the requested URL only differs in casing, default port, fragment, or query order.
+                fallback = conn.execute(
+                    """
+                    SELECT
+                        s.id,
+                        s.page_id,
+                        s.slice_id,
+                        s.kind,
+                        s.title,
+                        s.content,
+                        s.token_estimate,
+                        s.structural_path,
+                        s.ordinal,
+                        s.content_hash,
+                        s.created_at,
+                        p.id AS p_id,
+                        p.canonical_url AS p_canonical_url,
+                        p.original_url AS p_original_url,
+                        p.title AS p_title,
+                        p.published_date AS p_published_date,
+                        p.modified_date AS p_modified_date,
+                        p.fetched_at AS p_fetched_at,
+                        p.content_hash AS p_content_hash,
+                        p.http_status AS p_http_status,
+                        p.content_type AS p_content_type,
+                        p.extractor_version AS p_extractor_version,
+                        p.status AS p_status
+                    FROM slices s
+                    INNER JOIN pages p ON s.page_id = p.id
+                    WHERE s.slice_id = ?
+                    LIMIT 1
+                    """,
+                    (slice_id,),
+                ).fetchone()
+                if fallback:
+                    try:
+                        stored_orig = canonicalize_url(fallback["p_original_url"])
+                    except ValueError:
+                        stored_orig = ""
+                    if stored_orig == canonical_url:
+                        row = fallback
 
         if not row:
             return None

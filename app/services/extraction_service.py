@@ -39,15 +39,78 @@ def _table_text(table: Tag) -> str:
     width = max(map(len, rows))
     rows = [row + [""] * (width - len(row)) for row in rows]
     header_index = next((i for i, is_header in enumerate(header_flags) if is_header), None)
+
+    def fmt(cells: list[str]) -> str:
+        return "| " + " | ".join(cells) + " |"
+
     lines: list[str] = []
     if header_index is not None:
         header = rows[header_index]
-        lines.extend([" | ".join(header), " | ".join("---" for _ in header)])
+        lines.extend([fmt(header), fmt(["---" for _ in header])])
         data_rows = rows[:header_index] + rows[header_index + 1:]
     else:
         data_rows = rows
-    lines.extend(" | ".join(row) for row in data_rows)
+    lines.extend(fmt(row) for row in data_rows)
     return "\n".join(lines)
+
+
+def _format_pre(pre: Tag) -> str:
+    raw = pre.get_text("", strip=False).replace("\r\n", "\n").strip("\n")
+    lines = [line.rstrip() for line in raw.split("\n")]
+    # Collapse runs of multiple blank lines while preserving code indentation.
+    compact: list[str] = []
+    blank_run = 0
+    for line in lines:
+        if not line.strip():
+            blank_run += 1
+            if blank_run <= 1:
+                compact.append("")
+        else:
+            blank_run = 0
+            compact.append(line)
+    body = "\n".join(compact).strip("\n")
+    return f"```\n{body}\n```" if body else ""
+
+
+def _merge_tiny_sections(sections: list[dict], min_words: int = 12, intro_min_words: int = 20) -> list[dict]:
+    """Merge tiny heading-only or breadcrumb fragments into adjacent real sections."""
+    if len(sections) <= 1:
+        return sections
+
+    working = [dict(s) for s in sections]
+    merged: list[dict] = []
+    pending: list[dict] = []
+
+    for section in working:
+        word_count = len(section["content"].split())
+        threshold = intro_min_words if section.get("path") == "intro" else min_words
+        if word_count < threshold:
+            pending.append(section)
+            continue
+
+        if pending:
+            prefix_parts: list[str] = []
+            for stub in pending:
+                stub_text = stub["content"].strip()
+                # Skip a stub that only repeats its own heading or the target heading.
+                if stub_text and stub_text.casefold() != section["title"].casefold():
+                    prefix_parts.append(stub_text)
+            if prefix_parts:
+                section["content"] = "\n\n".join([*prefix_parts, section["content"]])
+            pending.clear()
+        merged.append(section)
+
+    if pending:
+        tail_text = "\n\n".join(s["content"].strip() for s in pending if s["content"].strip())
+        if merged and tail_text:
+            merged[-1]["content"] = f"{merged[-1]['content']}\n\n{tail_text}"
+        elif tail_text:
+            # All sections on the page were tiny; keep the first with combined content.
+            first = pending[0]
+            first["content"] = tail_text
+            merged.append(first)
+
+    return merged
 
 
 class ExtractionService:
@@ -58,7 +121,7 @@ class ExtractionService:
         hidden_text: list[str] = []
         for node in soup.select("script, style, noscript, template, svg"):
             node.decompose()
-        for node in soup.select("nav, footer, header, aside, form, [aria-hidden='true'], [hidden]"):
+        for node in soup.select("nav, footer, header, aside, form, [role='tablist'], [role='navigation'], [aria-hidden='true'], [hidden]"):
             hidden_text.append(node.get_text(" ", strip=True))
             node.decompose()
 
@@ -81,10 +144,13 @@ class ExtractionService:
         sections: list[dict] = []
         current: dict | None = None
         preamble: list[str] = []
-        for element in root.find_all(["h1", "h2", "h3", "h4", "h5", "h6", "p", "li", "blockquote"], recursive=True):
-            if element.find_parent("table") or element.find_parent(["nav", "aside", "footer"]):
+        for element in root.find_all(["h1", "h2", "h3", "h4", "h5", "h6", "p", "li", "blockquote", "pre"], recursive=True):
+            if element.find_parent(["table", "pre", "nav", "aside", "footer"]):
                 continue
-            text = _clean_text(element.get_text(" ", strip=True))
+            if element.name == "pre":
+                text = _format_pre(element)
+            else:
+                text = _clean_text(element.get_text(" ", strip=True))
             if not text:
                 continue
             if element.name.startswith("h"):
@@ -105,6 +171,7 @@ class ExtractionService:
             content = "\n\n".join(section["content"]).strip()
             if content:
                 normalized_sections.append({**section, "content": content})
+        normalized_sections = _merge_tiny_sections(normalized_sections)
 
         tables: list[dict] = []
         for ordinal, table in enumerate(root.find_all("table")):
@@ -112,6 +179,10 @@ class ExtractionService:
             if content:
                 caption = table.find("caption")
                 heading = _clean_text(caption.get_text(" ", strip=True)) if caption else ""
+                if not heading:
+                    prev_heading = table.find_previous(["h1", "h2", "h3", "h4"])
+                    if prev_heading and not prev_heading.find_parent(["nav", "aside", "header", "footer"]):
+                        heading = _clean_text(prev_heading.get_text(" ", strip=True))
                 tables.append({"title": heading or f"Table {ordinal + 1}", "content": content, "path": f"table:{ordinal + 1}"})
 
         charts: list[dict] = []

@@ -83,7 +83,20 @@ class InspectionService:
             corpus = [_tokens(f"{item.title} {item.content}") or [""] for item in candidates]
             try:
                 scores = BM25Okapi(corpus).get_scores(_tokens(query))
-                candidates = [candidate for _, candidate in sorted(zip(scores, candidates), key=lambda pair: (-float(pair[0]), pair[1].ordinal))]
+                def _weighted(score: float, item: _Candidate) -> float:
+                    raw = float(score)
+                    if raw <= 0:
+                        return raw
+                    # Gently dampen ultra-short stub slices so substantive sections aren't drowned out.
+                    length_factor = 0.4 + 0.6 * min(1.0, item.tokens / 20.0)
+                    return raw * length_factor
+                candidates = [
+                    candidate
+                    for _, candidate in sorted(
+                        zip(scores, candidates),
+                        key=lambda pair: (-_weighted(pair[0], pair[1]), pair[1].ordinal),
+                    )
+                ]
             except (ValueError, ZeroDivisionError):
                 candidates.sort(key=lambda item: item.ordinal)
         else:
