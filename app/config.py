@@ -22,7 +22,7 @@ class Settings(BaseSettings):
 
     database_url: str = "sqlite:///./data/agent_retrieval.db"
 
-    http_timeout_seconds: float = Field(default=15.0, gt=0)
+    http_timeout_seconds: float = Field(default=8.0, gt=0)
     http_max_response_bytes: int = Field(default=15_000_000, gt=0)
     http_max_redirects: int = Field(default=5, ge=0)
 
@@ -37,11 +37,11 @@ class Settings(BaseSettings):
 
     user_agent: str = "FLAME/1.0 (research retrieval; contact: configure USER_AGENT with a team email)"
 
-    # Initial /find ranking weights (normalized to sum to 1.0 by convention)
-    weight_relevance: float = Field(default=0.50, ge=0.0, le=1.0)
-    weight_trust: float = Field(default=0.20, ge=0.0, le=1.0)
-    weight_freshness: float = Field(default=0.20, ge=0.0, le=1.0)
-    weight_role: float = Field(default=0.10, ge=0.0, le=1.0)
+    # Initial /find ranking weights (sum to 1.0)
+    weight_relevance: float = Field(default=0.42, ge=0.0, le=1.0)
+    weight_trust: float = Field(default=0.18, ge=0.0, le=1.0)
+    weight_freshness: float = Field(default=0.18, ge=0.0, le=1.0)
+    weight_role: float = Field(default=0.22, ge=0.0, le=1.0)
 
 
 @lru_cache(maxsize=1)

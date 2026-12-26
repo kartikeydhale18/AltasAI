@@ -1,11 +1,14 @@
 fastapi
 uvicorn[standard]
 httpx
+curl_cffi
 beautifulsoup4
 lxml
 trafilatura
 pypdf
 rank-bm25
+fastembed
+numpy
 pydantic-settings
 python-dotenv
 pytest

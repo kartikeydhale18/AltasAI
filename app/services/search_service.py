@@ -13,12 +13,14 @@ from app.providers.search.cooldown import ProviderCooldown
 from app.providers.search.cpp import reference_topic, vector_topics
 from app.providers.search.supplied_url import SuppliedSearchURLProvider
 from app.providers.search.tavily import TavilySearchProvider
+from app.repositories.snippet_repository import SnippetRepository
 from app.schemas.common import MAX_FIND_RESPONSE_BYTES
 from app.schemas.find import FindResponse, FindResult, FreshnessFilter, SearchSource
 from app.services.search_discovery import discovery_score
 from app.services.search_constraints import Constraints
 from app.services.search_intent import query_terms, related_terms, role_keywords, words
 from app.services.search_scoring import bm25_scores, candidate
+from app.utils.url_utils import canonicalize_url
 
 
 class SearchService:
@@ -118,9 +120,8 @@ class SearchService:
             if results and uncovered:
                 covered = words(result.title + " " + host + urlsplit(result.url).path)
                 novelty = 0.12 * len(covered & uncovered) / len(uncovered)
-            # Displayed trust determines position. Other ranking signals only
-            # decide the order among results with the same trust score.
-            return result.trust, score + novelty - 0.015 * min(3, counts[host])
+            # Keep relevance, freshness, role, and trust balanced in the combined score.
+            return score + novelty - 0.015 * min(3, counts[host])
 
         while remaining:
             index = max(range(len(remaining)), key=lambda i: priority(remaining[i]))
@@ -135,4 +136,13 @@ class SearchService:
                     uncovered -= words(result.title + " " + host + urlsplit(result.url).path)
             if len(results) == cfg.max_find_results:
                 break
+        snippet_items: list[tuple[str, str, str, str | None]] = []
+        for _, result, row in best.values():
+            if row.snippet:
+                try:
+                    norm_url = canonicalize_url(result.url)
+                except ValueError:
+                    norm_url = result.url
+                snippet_items.append((norm_url, result.title, row.snippet, result.date))
+        SnippetRepository().save_snippets(snippet_items)
         return results

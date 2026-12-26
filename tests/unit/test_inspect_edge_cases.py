@@ -200,3 +200,91 @@ def test_relevance_ranking_happens_before_200_slice_limit_and_keeps_source_url()
     assert any("needle evidence" in item.title or "needle evidence" in item.content for item in service.slices.saved)
     assert service.pages.saved_page.canonical_url == "https://example.com/docs/v18"
     assert len(response.outline) == 200
+
+
+def test_navbar_sign_in_button_does_not_wipe_real_article() -> None:
+    html = """<html><body>
+    <header><nav><a href="/login">Sign in</a><button>Menu</button></nav></header>
+    <main>
+      <h1>Fenwick Mail 8.2 release notes</h1>
+      <p>Fenwick Mail 8.2 adds faster search indexing and improved webhook retries for enterprise teams.</p>
+      <p>If you previously enabled legacy sync, review the updated timeout configuration before upgrading.</p>
+      <button>Copy command</button>
+    </main>
+    </body></html>"""
+
+    document = ExtractionService().extract(html, "https://example.com/releases/8-2")
+
+    assert not any(code == "login_required" for code, _ in document.warnings)
+    assert len(document.raw_sections) == 1
+    assert "faster search indexing" in document.raw_sections[0]["content"]
+
+
+def test_inline_svg_chart_inside_figure_is_preserved() -> None:
+    html = """<html><body><main>
+      <figure>
+        <svg aria-label="Monthly active users rising from 10k to 45k"></svg>
+        <figcaption>User growth chart</figcaption>
+      </figure>
+    </main></body></html>"""
+
+    document = ExtractionService().extract(html, "https://example.com/growth")
+
+    assert len(document.raw_charts) == 1
+    assert document.raw_charts[0]["title"] == "User growth chart"
+    assert "10k to 45k" in document.raw_charts[0]["content"]
+
+
+def test_fetch_forwards_cookie_only_to_same_host_and_retries_transient_503(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.schemas.common import AccountInfo
+
+    real_async_client = httpx.AsyncClient
+    seen: list[tuple[str, str | None]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append((str(request.url), request.headers.get("cookie")))
+        if str(request.url) == "https://auth.example/thread":
+            return httpx.Response(302, headers={"location": "https://other.example/public"})
+        if len(seen) == 2:
+            return httpx.Response(503, text="Temporary failure")
+        return httpx.Response(200, headers={"content-type": "text/html"}, text="<html><body><p>ok</p></body></html>")
+
+    def make_client(*args, **kwargs):
+        kwargs["transport"] = httpx.MockTransport(handler)
+        return real_async_client(*args, **kwargs)
+
+    monkeypatch.setattr(fetch_service.httpx, "AsyncClient", make_client)
+    monkeypatch.setattr(fetch_service, "validate_safe_fetch_url", lambda url: url)
+
+    page = asyncio.run(
+        fetch_service.FetchService().fetch(
+            "https://auth.example/thread",
+            account=AccountInfo(cookie="session=secret-token"),
+        )
+    )
+    assert page.status_code == 200
+    assert seen[0] == ("https://auth.example/thread", "session=secret-token")
+    assert all(cookie is None for url, cookie in seen if "other.example" in url)
+
+
+def test_inspect_turns_upstream_403_and_502_into_warnings(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.exceptions import AppError
+    from app.services.inspection_service import InspectionService
+
+    service = InspectionService()
+
+    async def raise_403(*args, **kwargs):
+        raise AppError("blocked", "The page requires access or blocked the request.", 403)
+
+    monkeypatch.setattr(service.fetcher, "fetch", raise_403)
+    res_403 = asyncio.run(service.inspect_page("https://blocked.example/page", "pricing"))
+    assert res_403.outline == []
+    assert res_403.warnings and "access_forbidden_bot_or_paywall" in res_403.warnings[0].detail
+
+    async def raise_502(*args, **kwargs):
+        raise AppError("blocked", "The page could not be fetched safely.", 502)
+
+    monkeypatch.setattr(service.fetcher, "fetch", raise_502)
+    res_502 = asyncio.run(service.inspect_page("https://slow.example/page", "pricing"))
+    assert res_502.outline == []
+    assert res_502.warnings and "upstream_server_error" in res_502.warnings[0].detail

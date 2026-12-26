@@ -13,8 +13,16 @@ PUBLISHERS = {
     "python": ("python.org",), "react": ("react.dev",),
     "azure": ("azure.microsoft.com", "learn.microsoft.com"),
     "kubernetes": ("kubernetes.io",), "postgresql": ("postgresql.org",),
+    "postgres": ("postgresql.org",),
     "docker": ("docker.com",), "github": ("docs.github.com",),
     "stripe": ("stripe.com",), "redis": ("redis.io",), "git": ("git-scm.com",),
+    "tailwind": ("tailwindcss.com",), "tailwindcss": ("tailwindcss.com",),
+    "supabase": ("supabase.com",), "openai": ("openai.com",),
+    "vercel": ("vercel.com",), "nextjs": ("nextjs.org",),
+    "node": ("nodejs.org",), "nodejs": ("nodejs.org",),
+    "go": ("go.dev",), "golang": ("go.dev",),
+    "sqlite": ("sqlite.org",), "rust": ("rust-lang.org", "doc.rust-lang.org"),
+    "django": ("djangoproject.com",), "sec": ("sec.gov",),
 }
 
 

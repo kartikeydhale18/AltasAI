@@ -4,7 +4,7 @@ from app.providers.search.base import RawSearchResult
 from app.services.search_service import SearchService
 
 
-def test_find_orders_by_displayed_trust_before_relevance(monkeypatch):
+def test_find_prefers_corroborated_source_without_breaking_combined_ranking(monkeypatch):
     rows = [
         RawSearchResult("https://example.org/blog/widget-api", "Widget API", "Widget API guide"),
         RawSearchResult("https://example.net/article", "Widget API", "Widget API written by Jane. References."),
@@ -17,5 +17,5 @@ def test_find_orders_by_displayed_trust_before_relevance(monkeypatch):
     monkeypatch.setattr("app.services.search_service.TavilySearchProvider.search", search)
     results = asyncio.run(SearchService().find_sources("Widget API"))
     assert len(results) == 3
-    assert [r.trust for r in results] == sorted((r.trust for r in results), reverse=True)
     assert results[0].url == "https://example.net/article"
+    assert results[0].trust >= results[1].trust

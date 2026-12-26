@@ -16,3 +16,4 @@ class SliceRecord:
     structural_path: str | None = None
     ordinal: int = 0
     id: int | None = None
+    embedding: bytes | None = None

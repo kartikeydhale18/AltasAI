@@ -64,3 +64,57 @@ def test_sample_fixture_preserves_sections_caption_and_injection_warning() -> No
     assert len(doc.raw_tables) == 1
     assert doc.raw_tables[0]["title"] == "Consolidated Balance Sheets (in USD millions)"
     assert any(code == "injection" for code, _ in doc.warnings)
+
+
+def test_markdown_keeps_fenced_code_blocks_and_drops_hr_stubs() -> None:
+    md = """# Setup Guide
+
+---
+
+## Install Dependencies
+
+```bash
+npm install tailwindcss
+npx tailwindcss init
+```
+
+Run the dev server after installation to verify the build pipeline works properly.
+"""
+    doc = ExtractionService().extract(md, "https://example.com/setup.md", "text/markdown")
+    assert all(s["content"].strip() != "---" for s in doc.raw_sections)
+    assert all(s["content"].strip() != "```bash" for s in doc.raw_sections)
+    joined = "\n\n".join(s["content"] for s in doc.raw_sections)
+    assert "npm install tailwindcss\nnpx tailwindcss init" in joined
+
+
+def test_format_pre_preserves_newlines_between_span_lines() -> None:
+    html = """<html><body><main>
+      <h2>Install</h2>
+      <p>Install Tailwind and generate your configuration file in the project root directory.</p>
+      <pre><code><span class="line">npm install -D tailwindcss@3</span><span class="line">npx tailwindcss init</span></code></pre>
+    </main></body></html>"""
+    doc = ExtractionService().extract(html, "https://example.com/tw")
+    assert "npm install -D tailwindcss@3\nnpx tailwindcss init" in doc.raw_sections[0]["content"]
+
+
+def test_table_expands_colspan_and_rowspan_preserving_column_alignment() -> None:
+    html = """<html><body><main>
+      <table>
+        <caption>Plan Quotas</caption>
+        <thead>
+          <tr><th rowspan="2">Plan</th><th colspan="2">Limits</th></tr>
+          <tr><th>Seats</th><th>Storage</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>Free</td><td>3</td><td>5 GB</td></tr>
+          <tr><td>Team</td><td>25</td><td>100 GB</td></tr>
+        </tbody>
+      </table>
+    </main></body></html>"""
+    doc = ExtractionService().extract(html, "https://example.com/plans")
+    lines = doc.raw_tables[0]["content"].splitlines()
+    assert lines[0] == "| Plan | Limits |  |"
+    assert lines[1] == "|  | Seats | Storage |"
+    assert lines[2] == "| --- | --- | --- |"
+    assert lines[3] == "| Free | 3 | 5 GB |"
+    assert lines[4] == "| Team | 25 | 100 GB |"

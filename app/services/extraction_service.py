@@ -2,13 +2,66 @@
 
 from dataclasses import dataclass, field
 from io import BytesIO
+import re
 from urllib.parse import urljoin
 from urllib.parse import urlsplit
 
-from bs4 import BeautifulSoup, Tag
+from bs4 import BeautifulSoup, Comment, Tag
 
 from app.utils.dates import parse_iso_date
-from app.utils.security import detect_injection_warning
+from app.utils.security import detect_injection_warning, strip_injection_blocks
+
+_WHITE_COLOR_VALUES = {
+    "white", "#fff", "#ffffff", "#fefefe", "#fdfdfd",
+    "rgb(255,255,255)", "rgba(255,255,255,1)", "transparent",
+}
+
+
+def _parse_inline_style(style: str) -> dict[str, str]:
+    props: dict[str, str] = {}
+    for part in style.split(";"):
+        if ":" not in part:
+            continue
+        key, val = part.split(":", 1)
+        key = key.strip().lower()
+        val = re.sub(r"\s+", "", val.strip().lower())
+        if key:
+            props[key] = val
+    return props
+
+
+def _is_visually_hidden(node: Tag) -> bool:
+    """Detect common inline-CSS techniques used to hide prompt injections."""
+    style = node.get("style")
+    if not style or not isinstance(style, str):
+        return False
+    props = _parse_inline_style(style)
+    if props.get("display") == "none":
+        return True
+    if props.get("visibility") == "hidden":
+        return True
+    opacity = props.get("opacity")
+    if opacity is not None:
+        try:
+            if float(opacity) == 0.0:
+                return True
+        except ValueError:
+            pass
+    font_size = props.get("font-size", "")
+    if re.fullmatch(r"0+(?:\.0+)?(?:px|pt|em|rem|%)?", font_size):
+        return True
+    color = props.get("color", "")
+    bg = props.get("background-color") or props.get("background", "")
+    if color in _WHITE_COLOR_VALUES and (not bg or bg in _WHITE_COLOR_VALUES):
+        return True
+    if color and bg and color == bg:
+        return True
+    for pos_prop in ("left", "top", "text-indent"):
+        val = props.get(pos_prop, "")
+        match = re.fullmatch(r"-(\d+)(?:px|em|rem)?", val)
+        if match and int(match.group(1)) >= 999:
+            return True
+    return False
 
 
 @dataclass(slots=True)
@@ -27,37 +80,95 @@ def _clean_text(value: str) -> str:
     return " ".join(value.split())
 
 
+def _parse_span(value: str | None) -> int:
+    try:
+        span = int(value or 1)
+    except (TypeError, ValueError):
+        return 1
+    return max(1, min(span, 32))
+
+
 def _table_text(table: Tag) -> str:
     rows: list[list[str]] = []
     header_flags: list[bool] = []
-    for row in table.find_all("tr"):
-        cell_nodes = row.find_all(["th", "td"], recursive=False)
-        cells = [_clean_text(cell.get_text(" ", strip=True)) for cell in cell_nodes]
-        if any(cells):
-            rows.append(cells)
-            header_flags.append(bool(cell_nodes) and all(cell.name == "th" for cell in cell_nodes))
+    # col -> (remaining_rows, placeholder_text)
+    pending_rowspans: dict[int, tuple[int, str]] = {}
+
+    for tr in table.find_all("tr"):
+        cell_nodes = tr.find_all(["th", "td"], recursive=False)
+        if not cell_nodes and not pending_rowspans:
+            continue
+
+        row_cells: list[str] = []
+        col = 0
+
+        def consume_pending() -> None:
+            nonlocal col
+            while col in pending_rowspans:
+                rem, placeholder = pending_rowspans[col]
+                row_cells.append(placeholder)
+                if rem <= 1:
+                    del pending_rowspans[col]
+                else:
+                    pending_rowspans[col] = (rem - 1, placeholder)
+                col += 1
+
+        for cell in cell_nodes:
+            consume_pending()
+            cell_text = _clean_text(cell.get_text(" ", strip=True))
+            colspan = _parse_span(cell.get("colspan"))
+            rowspan = _parse_span(cell.get("rowspan"))
+            for offset in range(colspan):
+                val = cell_text if offset == 0 else ""
+                row_cells.append(val)
+                if rowspan > 1:
+                    pending_rowspans[col] = (rowspan - 1, "")
+                col += 1
+
+        consume_pending()
+
+        if any(row_cells):
+            rows.append(row_cells)
+            header_flags.append(bool(cell_nodes) and all(c.name == "th" for c in cell_nodes))
+
     if not rows:
         return ""
     width = max(map(len, rows))
     rows = [row + [""] * (width - len(row)) for row in rows]
-    header_index = next((i for i, is_header in enumerate(header_flags) if is_header), None)
+
+    # Place the Markdown separator after the last contiguous leading header row.
+    header_end: int | None = None
+    if header_flags and header_flags[0]:
+        header_end = 0
+        while header_end + 1 < len(header_flags) and header_flags[header_end + 1]:
+            header_end += 1
+    else:
+        first_header = next((i for i, is_h in enumerate(header_flags) if is_h), None)
+        if first_header is not None:
+            header_end = first_header
 
     def fmt(cells: list[str]) -> str:
         return "| " + " | ".join(cells) + " |"
 
     lines: list[str] = []
-    if header_index is not None:
-        header = rows[header_index]
-        lines.extend([fmt(header), fmt(["---" for _ in header])])
-        data_rows = rows[:header_index] + rows[header_index + 1:]
+    if header_end is not None:
+        for i in range(header_end + 1):
+            lines.append(fmt(rows[i]))
+        lines.append(fmt(["---" for _ in rows[header_end]]))
+        for i in range(header_end + 1, len(rows)):
+            lines.append(fmt(rows[i]))
     else:
-        data_rows = rows
-    lines.extend(fmt(row) for row in data_rows)
+        lines.extend(fmt(row) for row in rows)
     return "\n".join(lines)
 
 
 def _format_pre(pre: Tag) -> str:
-    raw = pre.get_text("", strip=False).replace("\r\n", "\n").strip("\n")
+    clone = BeautifulSoup(str(pre), "lxml").find("pre") or pre
+    for br in clone.find_all("br"):
+        br.replace_with("\n")
+    for line_el in clone.select("div, p, li, span.line, span.code-line, span.ec-line"):
+        line_el.append("\n")
+    raw = clone.get_text("", strip=False).replace("\r\n", "\n").strip("\n")
     lines = [line.rstrip() for line in raw.split("\n")]
     # Collapse runs of multiple blank lines while preserving code indentation.
     compact: list[str] = []
@@ -74,8 +185,22 @@ def _format_pre(pre: Tag) -> str:
     return f"```\n{body}\n```" if body else ""
 
 
+def _is_noise_stub(text: str) -> bool:
+    """True for delimiter-only fragments like '---' or lone code fence openers."""
+    stripped = text.strip()
+    if not stripped:
+        return True
+    if stripped.startswith("```") and len(stripped.splitlines()) == 1:
+        return True
+    if re.fullmatch(r"[-*_=`~|•¶\s]+", stripped):
+        return True
+    return False
+
+
 def _merge_tiny_sections(sections: list[dict], min_words: int = 12, intro_min_words: int = 20) -> list[dict]:
     """Merge tiny heading-only or breadcrumb fragments into adjacent real sections."""
+    # Always drop pure delimiter/fence noise stubs even on large pages.
+    sections = [s for s in sections if not _is_noise_stub(s["content"])]
     # Large heading collections are often changelogs, filings, or reference
     # indexes. Keep those addressable so query ranking can select entries near
     # the end of the source before applying the public slice cap.
@@ -130,23 +255,25 @@ class ExtractionService:
             return self._extract_plain_text(text, url, markdown=media_type != "text/plain")
 
         # Explicit XML mode avoids BeautifulSoup's HTML/XML ambiguity warning.
-        soup = BeautifulSoup(text, "xml" if media_type in {"application/xml", "text/xml"} else "lxml")
-        initial_text = _clean_text(soup.get_text(" ", strip=True)).lower()
-        has_signin_language = any(term in initial_text for term in (
-            "sign in", "log in", "login required", "please log in", "please sign in", "sign-in required"
-        ))
-        has_gate_signal = (
-            soup.select_one("input[type='password']") is not None
-            or soup.select_one("form[action*='login'], form[action*='signin'], button, a[href*='login'], a[href*='signin']") is not None
-            or any(term in initial_text for term in ("subscribers only", "members only", "continue reading", "subscribe to continue"))
-        )
-        login_page = has_signin_language and has_gate_signal
+        is_xml = media_type in {"application/xml", "text/xml"} or text.lstrip().startswith("<?xml")
+        soup = BeautifulSoup(text, "xml" if is_xml else "lxml")
         hidden_text: list[str] = []
-        for node in soup.select("script, style, noscript, template, svg"):
+        # Capture and remove HTML comments before text extraction.
+        for comment in soup.find_all(string=lambda s: isinstance(s, Comment)):
+            hidden_text.append(str(comment))
+            comment.extract()
+        for node in soup.select("script, style, noscript, template"):
             node.decompose()
-        for node in soup.select("nav, footer, header, aside, form, [role='tablist'], [role='navigation'], [aria-hidden='true'], [hidden]"):
+        for node in soup.select("nav, footer, header, aside, [role='tablist'], [role='navigation'], [aria-hidden='true'], [hidden]"):
             hidden_text.append(node.get_text(" ", strip=True))
             node.decompose()
+        # Strip inline-CSS visually hidden elements (display:none, white-on-white, opacity:0, etc.).
+        for node in list(soup.find_all(style=True)):
+            if getattr(node, "attrs", None) is None:
+                continue
+            if _is_visually_hidden(node):
+                hidden_text.append(node.get_text(" ", strip=True))
+                node.decompose()
 
         title = _clean_text((soup.title.get_text(" ", strip=True) if soup.title else ""))
         canonical = soup.find("link", rel=lambda value: value and "canonical" in value)
@@ -164,50 +291,26 @@ class ExtractionService:
                 modified = parse_iso_date(value)
 
         root = soup.body or soup
-        sections: list[dict] = []
-        current: dict | None = None
-        preamble: list[str] = []
-        for element in root.find_all(["h1", "h2", "h3", "h4", "h5", "h6", "p", "li", "blockquote", "pre"], recursive=True):
-            if element.find_parent(["table", "pre", "nav", "aside", "footer"]):
-                continue
-            if element.name == "pre":
-                text = _format_pre(element)
-            else:
-                text = _clean_text(element.get_text(" ", strip=True))
-            if not text:
-                continue
-            if element.name.startswith("h"):
-                if current:
-                    sections.append(current)
-                level = int(element.name[1])
-                current = {"title": text, "content": [], "path": f"h{level}:{text}", "level": level}
-            elif current:
-                current["content"].append(text)
-            else:
-                preamble.append(text)
-        if current:
-            sections.append(current)
-        if preamble:
-            sections.insert(0, {"title": title or "Introduction", "content": preamble, "path": "intro", "level": 1})
-        normalized_sections = []
-        for section in sections:
-            content = "\n\n".join(section["content"]).strip()
-            if content:
-                normalized_sections.append({**section, "content": content})
-        normalized_sections = _merge_tiny_sections(normalized_sections)
+        # Check for real login gates inside main content BEFORE decomposing <form>.
+        # Never treat a navbar "Sign in" button on a full article as a locked page.
+        body_text = _clean_text(root.get_text(" ", strip=True)).lower()
+        has_password_form = root.select_one(
+            "input[type='password'], form[action*='login'], form[action*='signin']"
+        ) is not None
+        explicit_gate_phrases = (
+            "sign in to continue",
+            "log in to continue",
+            "please sign in",
+            "please log in",
+            "login required",
+            "sign-in required",
+            "subscribers only",
+            "members only",
+            "subscribe to continue",
+        )
+        has_explicit_gate = any(phrase in body_text for phrase in explicit_gate_phrases)
 
-        tables: list[dict] = []
-        for ordinal, table in enumerate(root.find_all("table")):
-            content = _table_text(table)
-            if content:
-                caption = table.find("caption")
-                heading = _clean_text(caption.get_text(" ", strip=True)) if caption else ""
-                if not heading:
-                    prev_heading = table.find_previous(["h1", "h2", "h3", "h4"])
-                    if prev_heading and not prev_heading.find_parent(["nav", "aside", "header", "footer"]):
-                        heading = _clean_text(prev_heading.get_text(" ", strip=True))
-                tables.append({"title": heading or f"Table {ordinal + 1}", "content": content, "path": f"table:{ordinal + 1}"})
-
+        # Extract <figure> chart metadata BEFORE decomposing inline <svg> elements.
         charts: list[dict] = []
         for ordinal, figure in enumerate(root.find_all("figure")):
             media = figure.find(["img", "svg", "canvas"])
@@ -227,11 +330,75 @@ class ExtractionService:
             if label:
                 charts.append({"title": label, "content": f"Chart or figure: {label}", "path": f"graphic:{ordinal + 1}"})
 
+        for node in root.select("svg, form"):
+            node.decompose()
+
+        sections: list[dict] = []
+        current: dict | None = None
+        preamble: list[str] = []
+        for element in root.find_all(["h1", "h2", "h3", "h4", "h5", "h6", "p", "li", "blockquote", "pre"], recursive=True):
+            if element.find_parent(["table", "pre", "nav", "aside", "footer"]):
+                continue
+            if element.name == "pre":
+                block_text = _format_pre(element)
+            else:
+                block_text = _clean_text(element.get_text(" ", strip=True))
+            if not block_text:
+                continue
+            if element.name.startswith("h"):
+                if current:
+                    sections.append(current)
+                level = int(element.name[1])
+                current = {"title": block_text, "content": [], "path": f"h{level}:{block_text}", "level": level}
+            elif current:
+                current["content"].append(block_text)
+            else:
+                preamble.append(block_text)
+        if current:
+            sections.append(current)
+        if preamble:
+            sections.insert(0, {"title": title or "Introduction", "content": preamble, "path": "intro", "level": 1})
+        normalized_sections = []
+        removed_injection = False
+        for section in sections:
+            raw_content = "\n\n".join(section["content"]).strip()
+            cleaned_content, stripped = strip_injection_blocks(raw_content)
+            if stripped:
+                removed_injection = True
+            if cleaned_content:
+                normalized_sections.append({**section, "content": cleaned_content})
+        normalized_sections = _merge_tiny_sections(normalized_sections)
+
+        tables: list[dict] = []
+        for ordinal, table in enumerate(root.find_all("table")):
+            content = _table_text(table)
+            if content:
+                caption = table.find("caption")
+                heading = _clean_text(caption.get_text(" ", strip=True)) if caption else ""
+                if not heading:
+                    prev_heading = table.find_previous(["h1", "h2", "h3", "h4"])
+                    if prev_heading and not prev_heading.find_parent(["nav", "aside", "header", "footer"]):
+                        heading = _clean_text(prev_heading.get_text(" ", strip=True))
+                tables.append({"title": heading or f"Table {ordinal + 1}", "content": content, "path": f"table:{ordinal + 1}"})
+
+        extracted_words = sum(len(s["content"].split()) for s in normalized_sections)
+        login_page = (
+            extracted_words < 120
+            and not tables
+            and not charts
+            and (has_password_form or has_explicit_gate)
+        )
+
         warnings: list[tuple[str, str]] = []
-        if not normalized_sections and not tables and not charts:
+        if login_page:
+            normalized_sections = []
+            tables = []
+            charts = []
+            warnings = [("login_required", "This page appears to require sign-in; its protected content was not available.")]
+        elif not normalized_sections and not tables and not charts:
             try:
                 import trafilatura
-                fallback = trafilatura.extract(html, include_comments=False, include_tables=False)
+                fallback = trafilatura.extract(text, include_comments=False, include_tables=False)
             except Exception:
                 fallback = None
             if fallback:
@@ -239,14 +406,12 @@ class ExtractionService:
                 warnings.append(("partial", "Page content was recovered with the article text fallback."))
             else:
                 warnings.append(("partial", "No readable page content could be extracted."))
-        if login_page:
-            normalized_sections = []
-            tables = []
-            charts = []
-            warnings = [("login_required", "This page appears to require sign-in; its protected content was not available.")]
         suspicious = detect_injection_warning("\n".join([*hidden_text, *(s["content"] for s in normalized_sections), *(t["content"] for t in tables)]))
-        if suspicious:
-            warnings.append(("injection", suspicious))
+        if suspicious or removed_injection:
+            warnings.append((
+                "injection",
+                suspicious or "Suspicious instruction-like text aimed at an AI system was removed.",
+            ))
         return ExtractedDocument(title, canonical_url, published, modified, normalized_sections, tables, charts, warnings)
 
     def _extract_plain_text(self, text: str, url: str, markdown: bool) -> ExtractedDocument:
@@ -267,8 +432,27 @@ class ExtractionService:
             paragraph_lines.clear()
 
         index = 0
+        in_fence = False
         while index < len(lines):
-            line = lines[index].strip()
+            raw_line = lines[index]
+            line = raw_line.strip()
+            if markdown and line.startswith("```"):
+                paragraph_lines.append(raw_line.rstrip())
+                if in_fence:
+                    in_fence = False
+                    flush()
+                else:
+                    in_fence = True
+                index += 1
+                continue
+            if in_fence:
+                paragraph_lines.append(raw_line.rstrip())
+                index += 1
+                continue
+            if markdown and re.fullmatch(r"[-*_]{3,}", line):
+                flush()
+                index += 1
+                continue
             if markdown and line.startswith("#"):
                 flush()
                 current_title = line.lstrip("# ").strip() or title
@@ -291,6 +475,7 @@ class ExtractionService:
                 flush()
             index += 1
         flush()
+        sections = _merge_tiny_sections(sections)
         warnings = [] if sections or tables else [("partial", "No readable document text could be extracted.")]
         return ExtractedDocument(title, url, raw_sections=sections, raw_tables=tables, warnings=warnings)
 

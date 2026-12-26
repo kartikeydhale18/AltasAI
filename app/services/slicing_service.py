@@ -7,7 +7,7 @@ from app.services.extraction_service import ExtractedDocument
 from app.utils.hashing import make_slice_id, sha256_hex
 from app.utils.token_estimator import estimate_tokens
 
-MAX_SLICE_TOKENS = 700
+MAX_SLICE_TOKENS = 350
 MAX_SLICE_WORDS = MAX_SLICE_TOKENS // 1.3
 
 
@@ -36,35 +36,38 @@ def _split_long_text(text: str, max_words: int = int(MAX_SLICE_WORDS)) -> list[s
     return groups
 
 
-def _split_table(text: str, max_words: int = int(MAX_SLICE_WORDS)) -> list[str]:
-    """Split pipe-delimited tables by rows and repeat their header in each part."""
+def _split_table(text: str, max_tokens: int = MAX_SLICE_TOKENS) -> list[str]:
+    """Split pipe-delimited tables by rows strictly within max_tokens, repeating headers."""
     lines = [line.strip() for line in text.splitlines() if line.strip()]
     if len(lines) < 3:
-        return _split_long_text(text, max_words)
+        return _split_long_text(text)
     if all(char in "|:- " for char in lines[1]):
         header = lines[:2]
         rows = lines[2:]
     else:
         columns = max(1, lines[0].count("|") - 1)
-        header = [lines[0], " | ".join(["---"] * columns)]
+        header = [lines[0], "| " + " | ".join(["---"] * columns) + " |"]
         rows = lines[1:]
+    header_tokens = estimate_tokens("\n".join(header))
     parts: list[str] = []
     grouped: list[str] = []
-    words = sum(len(line.split()) for line in header)
+    current_tokens = header_tokens
     for row in rows:
-        row_words = len(row.split())
-        if grouped and words + row_words > max_words:
+        row_tokens = estimate_tokens(row)
+        if grouped and current_tokens + row_tokens > max_tokens:
             parts.append("\n".join([*header, *grouped]))
-            grouped, words = [], sum(len(line.split()) for line in header)
-        if row_words > max_words:
+            grouped, current_tokens = [], header_tokens
+        if header_tokens + row_tokens > max_tokens:
             if grouped:
                 parts.append("\n".join([*header, *grouped]))
-                grouped, words = [], sum(len(line.split()) for line in header)
-            chunks = _split_long_text(row, max_words=max(1, max_words - sum(len(line.split()) for line in header)))
+                grouped, current_tokens = [], header_tokens
+            # Fall back to word-splitting an exceptionally long single row.
+            budget_words = max(10, int((max_tokens - header_tokens) / 1.4))
+            chunks = _split_long_text(row, max_words=budget_words)
             parts.extend("\n".join([*header, chunk]) for chunk in chunks)
         else:
             grouped.append(row)
-            words += row_words
+            current_tokens += row_tokens
     if grouped or not parts:
         parts.append("\n".join([*header, *grouped]))
     return parts

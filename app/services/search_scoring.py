@@ -34,12 +34,21 @@ def candidate(row: RawSearchResult, terms: set[str], role_terms: set[str],
     except ValueError:
         return None
 
+    title = " ".join(row.title.split())[:240] or host
     stamp = normalized_date(row.date, today)
+    if stamp is None:
+        # Extract explicit YYYY-MM-DD or YYYYMMDD dates literally present in title/URL
+        # (never fabricate from fetch time).
+        iso_match = re.search(r"\b(20\d{2}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01]))\b", f"{title} {url.path}")
+        compact_match = re.search(r"[-_](20\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01]))(?:\.|[-_]|$)", url.path)
+        if iso_match:
+            stamp = normalized_date(iso_match.group(1), today)
+        elif compact_match:
+            raw_d = compact_match.group(1)
+            stamp = normalized_date(f"{raw_d[:4]}-{raw_d[4:6]}-{raw_d[6:8]}", today)
     age = (today - stamp).days if stamp else None
     if age is not None and max_age is not None and age > max_age:
         return None
-
-    title = " ".join(row.title.split())[:240] or host
     heading = words(title + " " + host + url.path)
     text = heading | words(row.snippet[:2000])
     matches = sorted(terms & text)
@@ -71,9 +80,23 @@ def candidate(row: RawSearchResult, terms: set[str], role_terms: set[str],
     trust = signals.trust
     if signals.promotional or stuffed:
         relevance *= 0.65
+        role_score *= 0.25
     historical = {"legacy", "archive", "archived", "deprecated"}
     if not terms & historical and (host.startswith("legacy.") or heading & historical):
         relevance *= 0.65
+    # Demote version-pinned older subdomains (e.g. v3.tailwindcss.com) unless requested.
+    version_sub = re.match(r"^v(\d+)\.", host)
+    if version_sub and f"v{version_sub.group(1)}" not in terms and version_sub.group(1) not in terms:
+        relevance *= 0.35
+    # Mildly demote comparison/aggregator spam unless the query asks for comparisons.
+    spam_hosts = ("itechguides.com", "softwaresuggest.com", "grokipedia.com", "paristopten.com")
+    if any(host == d or host.endswith("." + d) for d in spam_hosts):
+        relevance *= 0.6
+    if (
+        not terms & {"vs", "versus", "compare", "comparison", "alternatives", "best", "top"}
+        and re.search(r"/(?:top-\d+|best-|alternatives?)", url.path.casefold())
+    ):
+        relevance *= 0.7
     if url.path.rstrip("/").endswith("/search"):
         relevance *= 0.4
     if "server-side-test" in url.path or (
@@ -84,6 +107,20 @@ def candidate(row: RawSearchResult, terms: set[str], role_terms: set[str],
         relevance *= 0.55
     if host == "docs.github.com" and url.path.startswith("/api/article"):
         relevance *= 0.5
+    # Mildly demote domains that routinely block plain HTTP clients with WAF/paywalls,
+    # while keeping them available if explicitly requested or no open alternative exists.
+    blocked_or_paywalled = (
+        "britannica.com", "biography.com", "study.com", "brainly.com",
+        "studocu.com", "medium.com", "trustradius.com", "forbes.com",
+        "bloomberg.com", "reuters.com", "worldbook.com",
+        "thecanadianencyclopedia.ca", "prepp.in", "supreme.justia.com",
+        "geneastar.org", "g2.com", "capterra.com", "thesoccerworldcups.com",
+    )
+    if (
+        not any(domain.split(".")[0] in terms for domain in blocked_or_paywalled)
+        and any(host == d or host.endswith("." + d) for d in blocked_or_paywalled)
+    ):
+        relevance *= 0.25
     if related and "s3" in related and "s3" not in heading:
         relevance *= 0.65
     cfg = get_settings()
@@ -118,7 +155,7 @@ def candidate(row: RawSearchResult, terms: set[str], role_terms: set[str],
     result = FindResult(url=row.url, title=title, trust=round(trust, 2),
                         date=stamp.isoformat() if stamp else None, why="; ".join(reasons)[:300])
     # Only canonicalize the comparison key. Preserve the original URL for /inspect.
-    ignored = {"gclid", "fbclid", "msclkid", "dclid", "mc_cid", "mc_eid"}
+    ignored = {"gclid", "fbclid", "msclkid", "dclid", "mc_cid", "mc_eid", "ref", "refer", "referrer"}
     # AWS navigation tags are not safe to discard on arbitrary sites.
     aws_price = host == "aws.amazon.com" and path[-1] == "pricing"
     if aws_price:

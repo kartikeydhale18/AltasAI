@@ -7,11 +7,13 @@ from app.api.error_handlers import register_error_handlers
 from app.api.routes import find, inspect, open as open_route, ui
 from app.config import get_settings
 from app.database.db import init_db
+from app.embedder import init_embedder
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     init_db()
+    init_embedder()
     yield
 
 

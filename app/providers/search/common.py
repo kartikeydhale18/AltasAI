@@ -6,11 +6,11 @@ import httpx
 from app.api.error_handlers import AppError
 from app.config import get_settings
 from app.providers.search.base import RawSearchResult
+from app.utils.security import _is_public_address
 
 
 def public_ip(address: str) -> bool:
-    ip = ipaddress.ip_address(address)
-    return ip.is_global and not ip.is_multicast and not ip.is_reserved
+    return _is_public_address(ipaddress.ip_address(address))
 
 
 async def read_body(response: httpx.Response) -> bytes:

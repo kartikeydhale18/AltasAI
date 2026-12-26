@@ -22,6 +22,7 @@ def _row_to_slice(row: sqlite3.Row) -> SliceRecord:
         ordinal=row["ordinal"],
         content_hash=row["content_hash"],
         created_at=row["created_at"],
+        embedding=row["embedding"] if "embedding" in row.keys() else None,
     )
 
 
@@ -66,8 +67,9 @@ class SliceRepository:
                         structural_path,
                         ordinal,
                         content_hash,
-                        created_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        created_at,
+                        embedding
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(slice_id) DO UPDATE SET
                         page_id = excluded.page_id,
                         kind = excluded.kind,
@@ -77,7 +79,8 @@ class SliceRepository:
                         structural_path = excluded.structural_path,
                         ordinal = excluded.ordinal,
                         content_hash = excluded.content_hash,
-                        created_at = excluded.created_at
+                        created_at = excluded.created_at,
+                        embedding = COALESCE(excluded.embedding, slices.embedding)
                     """,
                     (
                         page_id,
@@ -90,6 +93,7 @@ class SliceRepository:
                         item.ordinal,
                         item.content_hash,
                         item.created_at,
+                        item.embedding,
                     ),
                 )
 
@@ -129,6 +133,16 @@ class SliceRepository:
     ) -> tuple[SliceRecord, PageRecord] | None:
         raw_url = (original_url or canonical_url).strip()
         with get_db(self.db_path) as conn:
+            alias_row = None
+            try:
+                alias_row = conn.execute(
+                    "SELECT canonical_url FROM url_aliases WHERE requested_url = ? LIMIT 1",
+                    (canonical_url,),
+                ).fetchone()
+            except sqlite3.Error:
+                alias_row = None
+            aliased_url = alias_row["canonical_url"] if alias_row else canonical_url
+
             row = conn.execute(
                 """
                 SELECT
@@ -143,6 +157,7 @@ class SliceRepository:
                     s.ordinal,
                     s.content_hash,
                     s.created_at,
+                    s.embedding,
                     p.id AS p_id,
                     p.canonical_url AS p_canonical_url,
                     p.original_url AS p_original_url,
@@ -158,10 +173,10 @@ class SliceRepository:
                 FROM slices s
                 INNER JOIN pages p ON s.page_id = p.id
                 WHERE s.slice_id = ?
-                  AND (p.canonical_url = ? OR p.original_url = ?)
+                  AND (p.canonical_url = ? OR p.canonical_url = ? OR p.original_url = ?)
                 LIMIT 1
                 """,
-                (slice_id, canonical_url, raw_url),
+                (slice_id, canonical_url, aliased_url, raw_url),
             ).fetchone()
 
             if not row:

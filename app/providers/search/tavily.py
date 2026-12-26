@@ -16,6 +16,22 @@ from app.providers.search.cpp import DOMAINS, reference_topic, vector_topics
 from app.providers.search.base import RawSearchResult
 from app.providers.search.common import parse_results, read_body
 
+_EXCLUDE_DOMAINS = [
+    "trustradius.com",
+    "g2.com",
+    "capterra.com",
+    "biography.com",
+    "britannica.com",
+    "softwaresuggest.com",
+    "itechguides.com",
+    "ipns.dweb.link",
+    "ipns.inbrowser.link",
+    "nina.az",
+    "facebook.com",
+    "instagram.com",
+    "chegg.com",
+]
+
 
 class TavilySearchProvider:
     def __init__(self, api_key: str, timeout_seconds: float = 15.0,
@@ -55,12 +71,21 @@ class TavilySearchProvider:
             attempts = [dict(options, include_domains=domains) for options in attempts]
             attempts.append({})
         async with httpx.AsyncClient(timeout=self.timeout_seconds, trust_env=False) as client:
+            query_lower = query.lower()
+
             async def fetch(options):
                 self.cooldown.check()
+                merged = {**payload, **options}
+                if (
+                    "include_domains" not in merged
+                    and "exclude_domains" not in merged
+                    and not any(d.split(".")[0] in query_lower for d in _EXCLUDE_DOMAINS)
+                ):
+                    merged["exclude_domains"] = _EXCLUDE_DOMAINS
                 async with client.stream(
                     "POST", "https://api.tavily.com/search",
                     headers={"Authorization": f"Bearer {self.api_key}"},
-                    json={**payload, **options},
+                    json=merged,
                 ) as response:
                     if response.status_code == 429:
                         self.cooldown.check(retry_seconds(response.headers.get("Retry-After")))

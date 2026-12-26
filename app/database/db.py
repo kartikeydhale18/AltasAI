@@ -34,7 +34,21 @@ CREATE TABLE IF NOT EXISTS slices (
     ordinal INTEGER NOT NULL DEFAULT 0,
     content_hash TEXT NOT NULL,
     created_at TEXT NOT NULL,
+    embedding BLOB,
     FOREIGN KEY(page_id) REFERENCES pages(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS search_snippets (
+    url TEXT PRIMARY KEY,
+    title TEXT,
+    snippet TEXT,
+    published_date TEXT,
+    updated_at REAL
+);
+
+CREATE TABLE IF NOT EXISTS url_aliases (
+    requested_url TEXT PRIMARY KEY,
+    canonical_url TEXT NOT NULL
 );
 
 CREATE INDEX IF NOT EXISTS idx_pages_canonical_url
@@ -97,3 +111,9 @@ def init_db(db_path: Path | None = None) -> None:
     """Create database tables and indexes if they do not exist."""
     with get_db(db_path) as conn:
         conn.executescript(SCHEMA_SQL)
+        cols = {
+            row["name"]
+            for row in conn.execute("PRAGMA table_info(slices)").fetchall()
+        }
+        if "embedding" not in cols:
+            conn.execute("ALTER TABLE slices ADD COLUMN embedding BLOB")
