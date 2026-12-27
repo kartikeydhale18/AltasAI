@@ -23,7 +23,7 @@ def _load():
         return None
 
 
-def _scores(model, query, items, db_path):
+def _scores(model, query, items, db_path, *, adaptive=False):
     texts = [f"{item.title}\n{item.content}" for item in items]
     keys = [hashlib.sha256(f"{MODEL}\0{text}".encode()).hexdigest() for text in texts]
     vectors = {}
@@ -39,7 +39,14 @@ def _scores(model, query, items, db_path):
 
     missing = {k: t for k, t in zip(keys, texts) if k not in vectors}
     # BGE returns unit vectors. Never persist the query.
-    encoded = np.asarray(list(model.embed([query, *missing.values()])), dtype="<f4")
+    # FastEmbed sorts by token length and restores input order. Small batches
+    # avoid padding short passages to the longest candidate on CPU.
+    inputs = [query, *missing.values()]
+    if adaptive and len(inputs) > 2:
+        embeddings = model.embed(inputs, batch_size=2)
+    else:
+        embeddings = model.embed(inputs)
+    encoded = np.asarray(list(embeddings), dtype="<f4")
     if encoded.shape != (1 + len(missing), 384) or not np.isfinite(encoded).all():
         raise ValueError("Invalid embedding batch")
     if missing:
@@ -50,7 +57,7 @@ def _scores(model, query, items, db_path):
     return np.stack([vectors[key] for key in keys]) @ encoded[0]
 
 
-def rerank(query, ranked, db_path):
+def rerank(query, ranked, db_path, *, adaptive=False):
     """Fuse semantic rank with Inspect V2, which already boosts numeric tables."""
     try:
         with _lock:
@@ -58,7 +65,7 @@ def rerank(query, ranked, db_path):
             if model is None:
                 return ranked
             candidates = ranked[:16]
-            scores = _scores(model, query, candidates, db_path)
+            scores = _scores(model, query, candidates, db_path, adaptive=adaptive)
         semantic = sorted(range(len(candidates)), key=lambda i: -scores[i])
         positions = {i: rank for rank, i in enumerate(semantic, 1)}
 

@@ -75,9 +75,10 @@ class InspectionService:
         doc.raw_tables.extend(comparison_tables(doc.raw_tables, query))
         records = self.slicer.build_slices(0, digest, doc)
         ranked = self._rank_records(records, query)
-        if (needs_semantic_ranking(get_settings().ranking_mode, query, ranked)
+        mode = get_settings().ranking_mode
+        if (needs_semantic_ranking(mode, query, ranked)
                 and hasattr(self.slices, "db_path")):
-            ranked = rerank(query, ranked, self.slices.db_path)
+            ranked = rerank(query, ranked, self.slices.db_path, adaptive=mode == "adaptive")
         warnings = [WarningOut(code=code, detail=detail[:300]) for code, detail in doc.warnings]
         response = _plan(ranked, query, warnings)
         page = PageRecord(

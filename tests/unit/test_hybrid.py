@@ -35,3 +35,26 @@ def test_failure_keeps_v2_order(tmp_path, monkeypatch):
     assert hybrid.rerank("query", items, db) is items
     monkeypatch.setattr(hybrid, "_load", lambda: SimpleNamespace(embed=lambda texts: []))
     assert hybrid.rerank("query", items, db) is items
+
+
+def test_adaptive_batches_preserve_order_and_cache(tmp_path, monkeypatch):
+    calls = []
+
+    def embed(texts, *, batch_size=None):
+        calls.append((len(texts), batch_size))
+        for text in texts:
+            yield np.eye(1, 384, int("other" in text))[0]
+
+    model = SimpleNamespace(embed=embed)
+    monkeypatch.setattr(hybrid, "_load", lambda: model)
+    items = [SimpleNamespace(title=str(i), content="other" if i == 0 else "answer " * i)
+             for i in range(20)]
+    full, adaptive = tmp_path / "full.db", tmp_path / "adaptive.db"
+    init_db(full)
+    init_db(adaptive)
+    expected = hybrid.rerank("question", items, full)
+    assert expected[0] is items[1]
+    assert hybrid.rerank("question", items, adaptive, adaptive=True) == expected
+    assert hybrid.rerank("question", items, adaptive, adaptive=True) == expected
+    assert calls == [(17, None), (17, 2), (1, None)]
+    assert expected[16:] == items[16:]
