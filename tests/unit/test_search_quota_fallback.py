@@ -150,3 +150,46 @@ def test_transient_primary_fallback_only_for_reference_queries(wiki):
 
     asyncio.run(run())
     assert primary.calls == 2 and not wiki
+
+
+def test_equivalent_subjects_share_public_rows_but_not_account_requests(wiki, monkeypatch):
+    cfg = get_settings()
+    monkeypatch.setattr(cfg, "cache_enabled", True)
+    monkeypatch.setattr(cfg, "cache_ttl_seconds", 60)
+    service = SearchService()
+    primary = Primary(432)
+    wiki.extend([article(), article()])
+
+    async def run():
+        results = await asyncio.gather(*(
+            service._search_with_fallback(primary, query, None, cfg)
+            for query in ("Example birth date", "Example death date")
+        ))
+        assert results[0] == results[1] and len(wiki) == 1
+        await service._search_with_fallback(primary, "Example birth date", None, cfg, False)
+        assert not wiki
+
+    asyncio.run(run())
+
+
+def test_subject_cache_expiry_and_capacity(wiki, monkeypatch):
+    cfg = get_settings()
+    monkeypatch.setattr(cfg, "cache_enabled", True)
+    monkeypatch.setattr(cfg, "cache_ttl_seconds", 15)
+    monkeypatch.setattr(cfg, "find_cache_capacity", 1)
+    now = 1
+    monkeypatch.setattr("app.services.search_service.monotonic", lambda: now)
+    service = SearchService()
+    primary = Primary(432)
+    wiki.extend(article() for _ in range(4))
+
+    async def run():
+        nonlocal now
+        for q in ("Example", "Example", "Another", "Example"):
+            await service._search_with_fallback(primary, q, None, cfg)
+        assert len(wiki) == 1
+        now += 16
+        await service._search_with_fallback(primary, "Example", None, cfg)
+        assert not wiki
+
+    asyncio.run(run())

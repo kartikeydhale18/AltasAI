@@ -1,7 +1,7 @@
 import asyncio
 import re
 from time import monotonic
-from collections import Counter
+from collections import Counter, OrderedDict
 from urllib.parse import urlsplit
 from datetime import datetime, timezone
 
@@ -29,20 +29,44 @@ class SearchService:
         self.quota_until = 0.0
         self.wiki_cooldown = ProviderCooldown()
         self.wiki_next = 0.0
+        self.wiki_client = None
+        self.wiki_entries = OrderedDict()
         self.wiki_lock = asyncio.Lock()
 
-    async def _wiki_search(self, query, role, cfg):
-        provider = WikipediaSearchProvider(min(4, cfg.http_timeout_seconds), cfg.user_agent)
+    async def _wiki_search(self, query, role, cfg, public_lookup):
+        provider = WikipediaSearchProvider(min(4, cfg.http_timeout_seconds), cfg.user_agent, self.wiki_client)
+        # Only the subject is sent to Wikipedia. Re-score the original rows
+        # for each query, role and freshness filter on every hit.
+        subject = reference_query(query)
+        ttl = min(300, cfg.cache_ttl_seconds) if public_lookup and cfg.cache_enabled else 0
+
+        def cached():
+            if ttl and subject in self.wiki_entries:
+                expires, rows = self.wiki_entries[subject]
+                if expires > monotonic():
+                    self.wiki_entries.move_to_end(subject)
+                    return rows
+                del self.wiki_entries[subject]
+
+        if rows := cached():
+            return rows
         # Serialize starts per app. Recheck backoff after waiting behind another request.
         for attempt in range(2):
             async with self.wiki_lock:
+                if rows := cached():
+                    return rows
                 self.wiki_cooldown.check()
                 delay = self.wiki_next - monotonic()
                 if delay > 0:
                     await asyncio.sleep(delay)
                 self.wiki_next = monotonic() + cfg.wikipedia_min_interval_seconds
                 try:
-                    return await provider.search(query, role)
+                    rows = await provider.search(query, role)
+                    if ttl and rows:
+                        self.wiki_entries[subject] = (monotonic() + ttl, rows)
+                        if len(self.wiki_entries) > cfg.find_cache_capacity:
+                            self.wiki_entries.popitem(last=False)
+                    return rows
                 except httpx.HTTPStatusError as exc:
                     status = exc.response.status_code
                     header = exc.response.headers.get("Retry-After")
@@ -55,7 +79,7 @@ class SearchService:
                         raise
             await asyncio.sleep(0.25)
 
-    async def _search_with_fallback(self, provider, query, role, cfg):
+    async def _search_with_fallback(self, provider, query, role, cfg, public_lookup=True):
         if not cfg.wikipedia_fallback_enabled:
             return await provider.search(query, role)
         # Reserve time for public reference lookups only. Arbitrary technical
@@ -77,7 +101,7 @@ class SearchService:
             except (TimeoutError, httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError):
                 if not reference:
                     raise
-        return await self._wiki_search(query, role, cfg)
+        return await self._wiki_search(query, role, cfg, public_lookup)
 
     async def find_sources(
         self,
@@ -85,6 +109,7 @@ class SearchService:
         role: str | None = None,
         freshness: FreshnessFilter | None = None,
         source: SearchSource | None = None,
+        public_lookup: bool = True,
     ) -> list[FindResult]:
         cfg = get_settings()
         if not query.strip():
@@ -98,7 +123,7 @@ class SearchService:
                 if source:
                     rows = await provider.search(query, role)
                 else:
-                    rows = await self._search_with_fallback(provider, query, role, cfg)
+                    rows = await self._search_with_fallback(provider, query, role, cfg, public_lookup)
         except (httpx.HTTPError, httpx.InvalidURL, OSError, ValueError) as exc:
             raise AppError("internal", "Search provider request failed.", 502) from exc
 

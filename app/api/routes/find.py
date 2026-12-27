@@ -25,6 +25,7 @@ async def find_endpoint(
             role=request.role,
             freshness=request.freshness,
             source=request.source,
+            public_lookup=request.account is None,
         )
         return FindResponse(results=results)
 

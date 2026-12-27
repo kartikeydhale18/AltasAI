@@ -1,4 +1,5 @@
 """Public Wikipedia search for reference questions when the primary quota is exhausted."""
+from contextlib import nullcontext
 import html
 import json
 import re
@@ -70,7 +71,9 @@ def reference_query(query: str) -> str:
 
 
 class WikipediaSearchProvider:
-    def __init__(self, timeout_seconds: float = 4, user_agent: str = "FLAME/1.0"):
+    def __init__(self, timeout_seconds: float = 4, user_agent: str = "FLAME/1.0",
+                 client: httpx.AsyncClient | None = None):
+        self.client = client
         self.timeout_seconds = timeout_seconds
         self.user_agent = user_agent
 
@@ -78,9 +81,13 @@ class WikipediaSearchProvider:
         subject = reference_query(query)
         params = {"action": "query", "list": "search", "srsearch": subject,
                   "srlimit": 10, "format": "json", "utf8": 1}
-        async with httpx.AsyncClient(timeout=self.timeout_seconds,
-                                     headers={"User-Agent": self.user_agent}) as client:
-            async with client.stream("GET", "https://en.wikipedia.org/w/api.php", params=params) as response:
+        context = nullcontext(self.client) if self.client else httpx.AsyncClient()
+        async with context as client:
+            # The shared client is dedicated to serialized public searches.
+            client.cookies.clear()
+            async with client.stream("GET", "https://en.wikipedia.org/w/api.php", params=params,
+                                     timeout=self.timeout_seconds,
+                                     headers={"User-Agent": self.user_agent}) as response:
                 payload = json.loads(await read_body(response))
             data = payload.get("query") if isinstance(payload, dict) else None
             rows = data.get("search") if isinstance(data, dict) else None

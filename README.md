@@ -139,6 +139,14 @@ or capital city, FLAME also reserves 35% of the request deadline for fallback
 on network failures or HTTP 502/503/504 without a backoff header. Tavily
 authentication failures and HTTP 429 retain their existing error behavior.
 
+Public fallback searches reuse Wikipedia candidates when different queries
+produce the same provider search text. FLAME scores candidates again for the
+current query, role and freshness filter. The per-app cache uses
+`FIND_CACHE_CAPACITY` and `CACHE_TTL_SECONDS` (at most 300 seconds).
+Account requests, supplied search URLs and disabled caching bypass this cache.
+New subjects still respect pacing and backoff. The application lifespan owns
+the dedicated HTTP client and closes it on shutdown.
+
 Wikipedia requests are serialized per application with a configurable minimum
 interval between starts (`WIKIPEDIA_MIN_INTERVAL_SECONDS=4.5`). This reflects
 the observed burst failures in the reference benchmark. It is not a provider

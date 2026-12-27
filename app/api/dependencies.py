@@ -11,6 +11,7 @@ async def get_search_service(request: Request) -> SearchService:
     state = request.app.state
     if not hasattr(state, "search_service"):
         state.search_service = SearchService()
+    state.search_service.wiki_client = getattr(state, "wiki_client", None)
     return state.search_service
 
 
