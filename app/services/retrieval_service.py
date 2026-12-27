@@ -1,3 +1,6 @@
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
+
 from app.api.error_handlers import AppError
 from app.repositories.page_repository import PageRepository
 from app.repositories.slice_repository import SliceRepository
@@ -9,6 +12,7 @@ _TRUNCATION_WARNING = WarningOut(
     code="partial",
     detail="Slice content was truncated to fit the 256 KiB response limit.",
 )
+_OPEN_WORKERS = ThreadPoolExecutor(max_workers=8, thread_name_prefix="slice-read")
 _SUPERSEDED_PAGE_WARNING = WarningOut(
     code="outdated",
     detail="A newer version of this page has been indexed.",
@@ -96,6 +100,11 @@ class RetrievalService:
         self.page_repository = page_repository or PageRepository()
 
     async def open_slice(self, url: str, slice_id: str) -> OpenResponse:
+        """Run synchronous SQLite reads without blocking the request loop."""
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(_OPEN_WORKERS, self._open_slice, url, slice_id)
+
+    def _open_slice(self, url: str, slice_id: str) -> OpenResponse:
         try:
             canonical_url = canonicalize_url(url)
         except ValueError as exc:
