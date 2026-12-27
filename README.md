@@ -1,106 +1,83 @@
-# Agent-Oriented Web Retrieval Middleware
+# Agent-Oriented Web Retrieval Middleware (`agent-search/1`)
 
-MVP implementation scaffold for the `agent-search/1` benchmark contract, built as a modular FastAPI monolith (see [PRD.md](./PRD.md)).
+A modular FastAPI + SQLite web retrieval engine built for **Hack the Flame 2.0** (`feat/adaptive-hybrid-v2`). Instead of handing AI agents entire 40,000-token web pages, unverified claims, or hidden prompt injections, the middleware provides three contract-driven endpoints (`POST /find`, `POST /inspect`, `POST /open`) plus an interactive web workbench (`GET /ui`).
 
-## API Endpoints
+---
 
-All endpoints use `POST`, `application/json`, and require `"contract": "agent-search/1"`:
+## 1. Installation & Execution
 
-- `POST /find` — discover and rank relevant web sources (max 10 results, 64 KiB limit)
-- `POST /inspect` — fetch/parse a webpage into addressable slices (max 200 slices, 64 KiB limit)
-- `POST /open` — retrieve the exact stored content for a slice ID (256 KiB limit)
+### Prerequisites
+- **Python 3.11+** (tested on Python 3.14)
+- **Bash & Node.js 22+** (only required if running `scripts/run-benchmark.sh`)
+- A **Tavily API key** (`TAVILY_API_KEY`) for live `/find` web search (optional for offline tests or when passing `source.search_url`)
 
-`/inspect` accepts HTML, XML, plain text, Markdown, and text-based PDFs. Scanned PDFs without embedded text return a partial extraction warning. The download limit is 15 MB. Set `USER_AGENT` to an identifying project string with a real team contact email when fetching services such as SEC EDGAR that require one.
-
-Default local URL: `http://127.0.0.1:8787`
-
-## Tech Stack (MVP)
-
-- **API / Server:** FastAPI + Uvicorn
-- **HTTP Client:** HTTPX
-- **Parsing & Extraction:** BeautifulSoup4 + lxml + Trafilatura + pypdf
-- **Ranking:** `rank-bm25` (behind `SliceRanker` interface for future hybrid retrieval)
-- **Persistence & Cache:** SQLite (`PRAGMA foreign_keys = ON`)
-- **Config:** `pydantic-settings` + `python-dotenv`
-- **Testing:** `pytest`
-
-## Quick Start
-
+### Step 1: Clone & Create Virtual Environment
 ```bash
+git clone https://github.com/kartikeydhale18/FLAME.git
+cd FLAME-hackthon
 python3 -m venv .venv
 source .venv/bin/activate
+```
+
+### Step 2: Install Dependencies
+```bash
 pip install -r requirements.txt
-cp .env.example .env
-# Add TAVILY_API_KEY in .env (do not commit .env)
 
-uvicorn app.main:app --host 127.0.0.1 --port 8787 --reload
+# Optional (recommended for RANKING_MODE=adaptive or RANKING_MODE=hybrid):
+# Installs the CPU ONNX FastEmbed runtime for BAAI/bge-small-en-v1.5
+pip install fastembed
 ```
 
-Run tests:
+### Step 3: Configure `.env`
+Copy `.env.example` (or create `.env`) in the project root:
+```env
+APP_HOST=127.0.0.1
+APP_PORT=8787
+DEBUG=false
 
+TAVILY_API_KEY=your_tavily_api_key_here
+DATABASE_URL=sqlite:///./data/agent_retrieval.db
+
+HTTP_TIMEOUT_SECONDS=15.0
+HTTP_MAX_RESPONSE_BYTES=15000000
+HTTP_MAX_REDIRECTS=5
+
+CACHE_TTL_SECONDS=3600
+CACHE_ENABLED=true
+RANKING_MODE=adaptive
+MAX_FIND_RESULTS=10
+MAX_INSPECT_SLICES=200
+
+USER_AGENT=Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36
+```
+> **Note:** Never commit `.env` to Git. Set `USER_AGENT` with a valid contact/browser string when querying strict origins such as SEC EDGAR.
+
+### Step 4: Start the Server
 ```bash
-pytest
+.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8787 --reload
 ```
+- **Interactive Web UI:** [http://127.0.0.1:8787/ui](http://127.0.0.1:8787/ui)
+- **OpenAPI Swagger Docs:** [http://127.0.0.1:8787/docs](http://127.0.0.1:8787/docs)
 
-## Parallel Branch Workflow
-
-Create your branch from `main` after this base structure is pushed:
-
-- **Member 1 — Search & Ranking (`feat/search-ranking`)**
-  - `app/api/routes/find.py`
-  - `app/services/search_service.py`
-  - `app/services/ranking_service.py`
-  - `app/providers/search/` (`base.py`, `tavily.py`, `supplied_url.py`)
-  - `app/providers/ranking/` (`base.py`, `bm25.py`)
-  - Unit & contract tests for search/ranking
-
-- **Member 2 — Fetch, Extraction & Slicing (`feat/inspect-slicing`)**
-  - `app/api/routes/inspect.py`
-  - `app/services/inspection_service.py`
-  - `app/services/fetch_service.py`
-  - `app/services/extraction_service.py`
-  - `app/services/slicing_service.py`
-  - `app/utils/` (`url_utils.py`, `hashing.py`, `dates.py`, `token_estimator.py`, `security.py`)
-  - Unit & extraction tests
-
-- **Member 3 — Schemas, Persistence, Retrieval & Integration (`feat/storage-open`)**
-  - `app/schemas/` (contract owner — coordinate before changing!)
-  - `app/database/db.py` & `app/database/migrations/`
-  - `app/repositories/` (`page_repository.py`, `slice_repository.py`)
-  - `app/services/cache_service.py`
-  - `app/services/retrieval_service.py`
-  - `app/api/routes/open.py`
-  - Integration tests & benchmark smoke test
-
-### Integration Rule
-
-Keep public request/response schemas in `app/schemas/` frozen unless all teammates agree. Never commit `.env` or SQLite database files.
-
-### Local benchmark diagnostics
-
-Run a live check from the project directory with the virtual environment installed.
-
+### Step 5: Run Tests & Benchmark Smoke Check
 ```bash
-FLAME_TRACE=1 MODE=check QUERY="AWS Lambda pricing" \
-  ENGINE_CMD='.venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port "$PORT"' \
-  bash run-benchmark.sh
+# Run the full test suite (contract, unit, integration, benchmark)
+.venv/bin/python -m pytest -q
+
+# Run local benchmark smoke check
+MODE=check QUERY="Cloudflare Workers pricing" ENGINE_CMD=".venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8787" bash scripts/run-benchmark.sh
 ```
 
-For practice runs, prefix the usual runner command with `FLAME_TRACE=1`. Tracing
-defaults to off. Each engine process writes a private `data/benchmark-*.jsonl`
-file. Each line records one engine request, HTTP status, elapsed milliseconds
-and response bytes. Match a ranked `results` entry to an inspection's `url`,
-then an `outline` entry to an open request's `slice_id`. Check for empty lists,
-warning codes, errors or zero `content_chars`. Identifiers only match within
-one process. The trace omits raw queries, URLs, credentials and evidence text.
-It cannot show which facts the remote grader expected or whether a task passed.
+---
 
-### Inspection v2
+## 2. Project Overview & Goals
 
-The public `agent-search/1` flow remains unchanged. Pass the URL returned by
-`/find` and the query to `/inspect`, then send the original URL and a returned
-`slice_id` to `/open`. The engine stores the selected evidence before returning
-the outline. A query can change its order without changing the underlying IDs.
+Modern AI agents fail on the live web for predictable reasons: full pages blow up context windows, outdated tutorials outrank current docs, affiliate spam mimics real benchmarks, tables/charts collapse into flat text, and hidden CSS text can inject instructions into prompts.
+
+This middleware solves those bottlenecks through a three-stage pipeline:
+1. **`POST /find`** — Discovers, filters, and scores URLs with explicit dates (`YYYY-MM-DD`), calibrated trust scores (`0.0–1.0`), and concise reasons (`why`), tailored to `role` (`sales`, `security`, `finance`, `engineering`) and `freshness`.
+2. **`POST /inspect`** — Safely fetches a URL with SSRF & redirect validation, removes hidden CSS elements (`tinycss2`), extracts structured sections/tables/charts, builds comparison table views, ranks slices with **Adaptive Hybrid (`BM25Plus` + `FastEmbed` RRF)**, persists them in SQLite, and returns a compact outline (`<= 200` slices, `<= 64 KiB`) + `warnings`.
+3. **`POST /open`** — Returns the exact persisted slice content from SQLite by `(url, slice_id)` without re-fetching (`<= 256 KiB`).
 
 - Fetching uses one overall network deadline with at most one retry for transient
   gateway errors. Denials, rate limits and explicit backoff requests are respected.
@@ -194,19 +171,3 @@ model, run `python -m scripts.benchmark_inspect` from the project root.
 It writes per-case results to `benchmark_inspect_<mode>.json`. Times exclude
 network access and model startup. The synthetic cases reuse two documents
 in both section orders and are intended for regression checks.
-
-### Traced practice runs
-
-Use `ENGINE_CMD='exec bash scripts/practice-engine.sh'` with the official runner.
-The launcher creates a separate SQLite file per run, enables adaptive search
-and ranking, sets a 15 MB fetch limit, disables HTTP access logs, and starts
-metadata tracing. Adaptive follow-up searches may use additional Tavily credits.
-Run `.venv/bin/python scripts/summarize_trace.py data/benchmark-<timestamp>.jsonl`
-for provider counts, status codes, empty replies and phase timings. A request
-over 20 seconds may still meet a designated large-source deadline.
-
-Private evidence for the benchmark's HTTPS test sites is available in memory
-for up to 30 minutes or 2,048 slices. Use the same account and URL for opening
-a slice. The client accepts a supplied cookie or a same-origin login form with
-username and password. Authenticated requests do not follow cross-origin
-redirects. No login automation for other hosts is provided.
