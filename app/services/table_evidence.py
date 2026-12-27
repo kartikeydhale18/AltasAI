@@ -13,8 +13,6 @@ def comparison_tables(tables: list[dict], query: str) -> list[dict]:
     views = []
     for index, table in enumerate(tables):
         text = table["content"]
-        if estimate_tokens(text) <= MAX_SLICE_TOKENS:
-            continue
         lines = text.splitlines()
         separator = next((n for n, line in enumerate(lines) if "---" in line
                           and not line.strip("|:- ")), None)
@@ -31,7 +29,9 @@ def comparison_tables(tables: list[dict], query: str) -> list[dict]:
                 continue
             labels.add(label)
             selected.append(row)
-        if len(labels) < 2:
+        # A compact view also helps when a short table contains many competing
+        # rows. Avoid duplicating tables that already consist of the matches.
+        if len(labels) < 2 or len(selected) >= len(lines[separator + 1:]):
             continue
         content = "\n".join([*lines[:separator + 1], *selected])
         if estimate_tokens(table.get("context", "") + "\n" + content) > MAX_SLICE_TOKENS:
