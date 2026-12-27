@@ -25,7 +25,16 @@ def comparison_tables(tables: list[dict], query: str) -> list[dict]:
             if len(cells) < 2:
                 continue
             label = " ".join(tokens(cells[0]))
-            if len(label) < 3 or label.isnumeric() or f" {label} " not in phrase:
+            words = label.split()
+            # Also retain labels with a qualifier absent from the query, such
+            # as "Net cash provided by operating activities". Require a
+            # contiguous multiword match to avoid selecting unrelated rows.
+            qualified_match = any(
+                len(words) >= 3 and f" {' '.join(words[i:i+3])} " in phrase
+                for i in range(max(0, len(words) - 2))
+            )
+            if (len(label) < 3 or label.isnumeric()
+                    or (f" {label} " not in phrase and not qualified_match)):
                 continue
             labels.add(label)
             selected.append(row)

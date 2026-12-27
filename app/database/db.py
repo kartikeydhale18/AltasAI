@@ -81,10 +81,10 @@ def resolve_sqlite_path(database_url: str | None = None) -> Path:
 
 
 def create_connection(db_path: Path | None = None) -> sqlite3.Connection:
-    """Open a SQLite connection with foreign keys enabled."""
+    """Open a SQLite connection with foreign keys and a bounded lock wait."""
     target = db_path or resolve_sqlite_path()
     target.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(target)
+    conn = sqlite3.connect(target, timeout=15)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON;")
     return conn
@@ -107,4 +107,7 @@ def get_db(db_path: Path | None = None) -> Iterator[sqlite3.Connection]:
 def init_db(db_path: Path | None = None) -> None:
     """Create database tables and indexes if they do not exist."""
     with get_db(db_path) as conn:
+        # WAL lets readers continue while a writer commits. Set it at startup
+        # rather than attempting a journal-mode change on every connection.
+        conn.execute("PRAGMA journal_mode = WAL")
         conn.executescript(SCHEMA_SQL)
