@@ -100,12 +100,19 @@ class SearchService:
                 record(primary_status=status)
                 header = exc.response.headers.get("Retry-After")
                 if status in (432, 433):
-                    self.quota_until = max(self.quota_until, monotonic() + max(300, retry_seconds(header)))
+                    # Honour a provider-supplied retry time. Without one,
+                    # probe again after a minute so a restored quota can recover.
+                    delay = retry_seconds(header) if header else 60
+                    self.quota_until = max(self.quota_until, monotonic() + max(1, delay))
                 elif not reference or status not in (502, 503, 504) or header is not None:
                     raise
             except (TimeoutError, httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError):
                 if not reference:
                     raise
+            except AppError as exc:
+                if exc.retry_after is None:
+                    raise
+                self.quota_until = max(self.quota_until, monotonic() + max(1, exc.retry_after))
         links = list(document_links(query))
         if links:
             record(provider="identifier")

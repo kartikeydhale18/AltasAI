@@ -8,6 +8,32 @@ from app.providers.search.base import RawSearchResult
 from app.services.search_service import SearchService
 
 
+def test_rate_limit_cooldown_uses_fallback(monkeypatch):
+    from app.api.error_handlers import AppError
+
+    calls = []
+
+    class Limited:
+        async def search(self, *args):
+            calls.append("primary")
+            raise AppError("internal", "Rate limited", 502, retry_after=60)
+
+    async def fallback(self, query, role=None, *args):
+        calls.append("fallback")
+        return [RawSearchResult("https://en.wikipedia.org/wiki/Example", "Example")]
+
+    monkeypatch.setattr(SearchService, "_wiki_search", fallback)
+    service = SearchService()
+
+    async def run():
+        for _ in range(2):
+            assert await service._search_with_fallback(
+                Limited(), "Example birth date", None, get_settings())
+
+    asyncio.run(run())
+    assert calls == ["primary", "fallback", "fallback"]
+
+
 class Primary:
     def __init__(self, status):
         self.status = status
