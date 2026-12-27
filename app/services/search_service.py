@@ -153,11 +153,16 @@ class SearchService:
         comparison = bool(terms & {"vs", "versus", "compare", "comparison"})
         if comparison:
             terms = terms - {"vs", "versus", "compare", "comparison", "for", "and"} or terms
-        sides = [
-            words(part) - {"for", "and"} for part in re.split(
-                r"\b(?:vs|versus)\b", query, flags=re.IGNORECASE, maxsplit=1
-            )
-        ] if comparison else []
+        sides = []
+        if comparison:
+            subject_query = re.sub(r"^\s*(?:compare|comparison of)\s+", "", query, flags=re.I)
+            separator = r"\b(?:vs|versus)\b"
+            if subject_query != query:
+                separator = r"\b(?:vs|versus|and)\b"
+            parts = re.split(separator, subject_query, flags=re.I, maxsplit=1)
+            if len(parts) == 2:
+                sides = [words(part) - {"for", "and", "compare", "comparison", "of"}
+                         for part in parts]
         role_terms = set(role_keywords(role)) or words(role or "")
         today = datetime.now(timezone.utc).date()
         best = {}
@@ -242,6 +247,7 @@ class SearchService:
         counts = Counter()
         remaining = [(score, result, urlsplit(result.url).hostname) for score, result in ranked]
         uncovered = terms.copy() if comparison else set()
+        missing_sides = {i for i, side in enumerate(sides) if side}
 
         excluded = re.findall(r"\bwithout\s+([\w-]+)", query, re.I)
 
@@ -251,6 +257,10 @@ class SearchService:
             if results and uncovered:
                 covered = words(result.title + " " + host + urlsplit(result.url).path)
                 novelty = 0.12 * len(covered & uncovered) / len(uncovered)
+            if missing_sides:
+                heading = words(result.title + " " + host + urlsplit(result.url).path)
+                if any(sides[i] <= heading for i in missing_sides):
+                    novelty += 0.15
             # Known stale dates were filtered by candidate(). Keep the preference
             # for verified dates bounded so it cannot override a strong topic match.
             date_bonus = 0.05 if freshness and result.date else 0.0
@@ -270,6 +280,8 @@ class SearchService:
             if len(payload.encode()) <= MAX_FIND_RESPONSE_BYTES:
                 results.append(result)
                 counts[host] += 1
+                heading = words(result.title + " " + host + urlsplit(result.url).path)
+                missing_sides = {i for i in missing_sides if not sides[i] <= heading}
                 if result.url in secondary_urls and primary_count >= cfg.max_find_results:
                     remaining = [item for item in remaining if item[1].url not in secondary_urls]
                 if uncovered:

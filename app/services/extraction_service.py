@@ -407,6 +407,20 @@ class ExtractionService:
                     note = _block_text(footer)
                     if note and note not in context:
                         context.append(note)
+                # Preserve explicitly marked notes immediately following a
+                # table. Stop at any unrelated sibling or new heading.
+                following = table.find_next_sibling()
+                for _ in range(3):
+                    if not following or following.name not in {"p", "div", "span"} or following.find("table"):
+                        break
+                    note = _block_text(following)
+                    if not re.match(r"^(?:notes?\s*:|source\s*:|\(\d{1,2}\)|\[\d{1,2}\])", note, re.I):
+                        break
+                    if len(note) > 500 or sum(map(len, context)) + len(note) > 900:
+                        break
+                    if note not in context:
+                        context.append(note)
+                    following = following.find_next_sibling()
                 previous = table.find_previous_sibling()
                 if previous and previous.name in {"p", "div", "h2", "h3", "h4"}:
                     note = _block_text(previous)
