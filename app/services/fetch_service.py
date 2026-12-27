@@ -1,5 +1,6 @@
 """Bounded HTTP fetching with destination checks on every redirect."""
 
+import asyncio
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from urllib.parse import urljoin
@@ -36,16 +37,26 @@ class FetchService:
                     "Accept": "text/html,application/xhtml+xml,application/pdf,text/plain,text/markdown,application/xml,text/xml,*/*;q=0.5",
                 },
             ) as client:
-                for redirect_count in range(settings.http_max_redirects + 1):
+                redirect_count = 0
+                retried = False
+                while True:
                     try:
-                        validate_safe_fetch_url(current_url)
+                        await asyncio.to_thread(validate_safe_fetch_url, current_url)
                     except ValueError as exc:
                         raise AppError("blocked", str(exc), 403) from None
                     async with client.stream("GET", current_url) as response:
+                        # One bounded retry for transient gateway errors. Never
+                        # retry an access denial, rate limit or explicit backoff.
+                        if (response.status_code in {502, 503, 504} and not retried
+                                and "retry-after" not in response.headers):
+                            retried = True
+                            await asyncio.sleep(0.15)
+                            continue
                         if response.status_code in {301, 302, 303, 307, 308}:
                             location = response.headers.get("location")
                             if not location or redirect_count >= settings.http_max_redirects:
                                 raise AppError("blocked", "The page redirected too many times or had an invalid redirect.", 400)
+                            redirect_count += 1
                             current_url = urljoin(str(response.url), location)
                             continue
                         if response.status_code in {401, 403}:
@@ -62,6 +73,10 @@ class FetchService:
                         if content_type not in supported_types:
                             raise AppError("unsupported", "The requested URL returned an unsupported document type.", 415)
                         max_bytes = settings.http_max_response_bytes
+                        length = response.headers.get("content-length", "")
+                        if (not response.headers.get("content-encoding") and length.isascii()
+                                and length.isdigit() and len(length) < 20 and int(length) > max_bytes):
+                            raise AppError("blocked", "The upstream page exceeded the maximum download size.", 413)
                         body = bytearray()
                         async for chunk in response.aiter_bytes():
                             body.extend(chunk)
@@ -78,4 +93,3 @@ class FetchService:
             raise
         except (httpx.TimeoutException, httpx.RequestError, UnicodeError):
             raise AppError("blocked", "The page could not be fetched safely.", 502) from None
-        raise AppError("blocked", "The page could not be fetched safely.", 502)

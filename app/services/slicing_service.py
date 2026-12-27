@@ -56,46 +56,82 @@ def _split_long_text(text: str, max_words: int = MAX_SLICE_WORDS) -> list[str]:
     return groups
 
 
-def _split_table(text: str, max_words: int = MAX_SLICE_WORDS) -> list[str]:
-    """Split pipe-delimited tables by rows and repeat their header in each part."""
-    lines = [line.strip() for line in text.splitlines() if line.strip()]
-    if len(lines) < 2:
-        return _split_long_text(text, max_words)
-    separator = next((i for i, line in enumerate(lines[1:], 1)
-                      if "---" in line and all(char in "|:- " for char in line)), None)
-    if separator is not None:
-        header = lines[:separator + 1]
-        rows = lines[separator + 1:]
-        if not rows:
-            return _split_long_text(text, max_words)
-    else:
-        columns = max(1, len(re.findall(r"(?<!\\)\|", lines[0])) - 1)
-        header = [lines[0], " | ".join(["---"] * columns)]
-        rows = lines[1:]
-    header_words = sum(word_units(line) for line in header)
-    # Avoid duplicating a huge header across many tiny fragments. Preserve
-    # the original text once when the header alone uses most of the budget.
-    if header_words > max_words // 2:
-        return _split_long_text(text, max_words)
+def _cells(line: str) -> list[str]:
+    """Split Markdown cells without treating escaped pipes as delimiters."""
+    parts = re.split(r"(?<!\\)\|", line.strip())
+    if parts and not parts[0].strip():
+        parts.pop(0)
+    if parts and not parts[-1].strip():
+        parts.pop()
+    return [part.strip() for part in parts]
 
+
+def _plain_table(lines: list[str], max_words: int) -> list[str]:
+    """Retain source cell order when no reliable Markdown header exists."""
+    statements = []
+    for line in lines:
+        if not line.strip("|:- "):
+            continue
+        cells = [" ".join(c.replace(r"\|", " vertical bar ").replace("|", " vertical bar ").split())
+                 for c in _cells(line)]
+        if cells:
+            text = ": ".join([cells[0], ", ".join(cells[1:])]) if len(cells) > 1 else cells[0]
+            statements.append(text.rstrip(".") + ".")
+    return _split_long_text("\n\n".join(statements), max_words)
+
+
+def _split_table(text: str, max_words: int = MAX_SLICE_WORDS) -> list[str]:
+    """Emit complete Markdown tables, or plain source-ordered rows without headers."""
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    separator = next((i for i, line in enumerate(lines) if i > 0
+                      and "---" in line and not line.strip("|:- ")), None)
+    if separator is None and len(lines) > 1:
+        labels = _cells(lines[0])
+        explicit = re.compile(r"\b(?:metric|value|name|year|date|region|amount|unit|status)\b|^(?:19|20)\d{2}$", re.I)
+        if len(labels) > 1 and all(explicit.search(label) for label in labels):
+            separator = 1
+            lines.insert(1, "| " + " | ".join(["---"] * len(labels)) + " |")
+    if separator is None or not _cells(lines[0]):
+        return _plain_table(lines, max_words)
+
+    width = len(_cells(lines[0]))
+    if width < 1:
+        return _plain_table(lines, max_words)
+    # Markdown permits one header row. Keep any additional source header rows
+    # immediately after the separator and repeat them with each part.
+    header = [lines[0], "| " + " | ".join(["---"] * width) + " |",
+              *lines[1:separator]]
+    rows = lines[separator + 1:]
+    header_words = sum(word_units(line) for line in header)
+    if header_words > max_words // 2:
+        return _plain_table([*lines[:separator], *rows], max_words)
     capacity = max_words - header_words
-    parts: list[str] = []
-    grouped: list[str] = []
-    used = 0
+    parts, grouped, used = [], [], 0
     for row in rows:
-        row_words = word_units(row)
-        if grouped and used + row_words > capacity:
+        cells = _cells(row)
+        if len(cells) != width:
+            if grouped:
+                parts.append("\n".join([*header, *grouped]))
+                grouped, used = [], 0
+            parts.extend(_plain_table([row], capacity))
+            continue
+        cost = word_units(row)
+        if grouped and used + cost > capacity:
             parts.append("\n".join([*header, *grouped]))
             grouped, used = [], 0
-        if row_words > capacity:
-            for chunk in _split_long_text(row, capacity):
-                parts.append("\n".join([*header, chunk]))
+        if cost > capacity:
+            # Split cell text, preserving column positions and the header.
+            per_cell = max(1, capacity // width - 2)
+            fragments = [_split_long_text(cell, per_cell) if cell else [""] for cell in cells]
+            for n in range(max(map(len, fragments))):
+                values = [" ".join(parts_[n].split()) if n < len(parts_) else "" for parts_ in fragments]
+                parts.append("\n".join([*header, "| " + " | ".join(values) + " |"]))
         else:
             grouped.append(row)
-            used += row_words
+            used += cost
     if grouped:
         parts.append("\n".join([*header, *grouped]))
-    return parts
+    return parts or ["\n".join(header)]
 
 
 class SlicingService:
@@ -143,9 +179,9 @@ class SlicingService:
                     # Keep unusually long captions once rather than starving the rows.
                     chunks = _split_long_text(context) + _split_table(content)
                 else:
-                    chunks = _split_table(content, budget) if word_units(content) > budget else [content]
+                    chunks = _split_table(content, budget)
                     if context:
-                        chunks = [f"{context}\n{part}" for part in chunks]
+                        chunks = [f"{context}\n\n{part}" for part in chunks]
             else:
                 chunks = [content]
             for part_number, chunk in enumerate(chunks, start=1):

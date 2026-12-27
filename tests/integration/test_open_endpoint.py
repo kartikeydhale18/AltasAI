@@ -571,5 +571,5 @@ def test_public_faq_and_encoded_table_round_trip(tmp_path, monkeypatch):
     parts = [client.post("/open", json=dict(base, slice_id=item["slice_id"])).json()["content"]
              for item in inspected["outline"]]
     text = "\n".join(parts)
-    for fact in ("Deadline: June 30", "No, access is free.", "Count: 123", r"Café \| lunch", "42 €"):
+    for fact in ("Deadline: June 30", "No, access is free.", "Count: 123", "Café vertical bar lunch", "42 €"):
         assert text.count(fact) == 1

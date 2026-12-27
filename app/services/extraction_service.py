@@ -11,7 +11,7 @@ from bs4 import BeautifulSoup, Comment, NavigableString, Tag
 from bs4.dammit import EncodingDetector
 
 from app.services.visibility import remove_hidden
-from app.utils.dates import parse_iso_date
+from app.services.document_metadata import document_dates, structured_dates
 from app.utils.security import detect_injection_warning
 
 
@@ -62,6 +62,8 @@ def _table_text(table: Tag) -> str:
     occupied_until: dict[int, int] = {}
     for index, row in enumerate(table.find_all("tr")):
         if row.find_parent("table") is not table:
+            continue
+        if row.find_parent("tfoot") is not None:
             continue
         nodes = row.find_all(["th", "td"], recursive=False)
         cells: list[str] = []
@@ -298,6 +300,7 @@ class ExtractionService:
         soup = BeautifulSoup(text, "xml" if is_xml else "lxml")
         hidden_text: list[str] = []
         remove_hidden(soup, hidden_text)
+        structured = structured_dates(soup)
         for node in soup.select("script, style, noscript, template"):
             node.decompose()
         for node in soup.select("nav, aside, [role='banner'], [role='complementary'], [role='tablist'], [role='navigation'], [aria-hidden='true'], [hidden]"):
@@ -340,20 +343,13 @@ class ExtractionService:
         title = _clean_text((soup.title.get_text(" ", strip=True) if soup.title else ""))
         canonical = soup.find("link", rel=lambda value: value and "canonical" in value)
         canonical_url = urljoin(url, canonical.get("href", "")) if canonical else url
-        published = None
-        modified = None
-        for meta in soup.find_all("meta"):
-            key = (meta.get("property") or meta.get("name") or "").lower()
-            value = meta.get("content")
-            if not value:
-                continue
-            if key in {"article:published_time", "datepublished", "date"} and published is None:
-                published = parse_iso_date(value)
-            if key in {"article:modified_time", "datemodified", "last-modified"} and modified is None:
-                modified = parse_iso_date(value)
+        published, modified = document_dates(soup, structured)
 
         _number_lists(soup)
-        root = soup.body or soup
+        # Restrict section extraction to the article when a clear content
+        # container exists. Page-wide navigation can bury the lead facts.
+        root = (soup.select_one("#mw-content-text > .mw-parser-output") or soup.find("main")
+                or soup.find("article") or soup.body or soup)
         sections: list[dict] = []
         current: dict | None = None
         preamble: list[str] = []
@@ -401,6 +397,10 @@ class ExtractionService:
                 # Keep explicitly stated units adjacent to this table. Never
                 # borrow a scale from an unrelated paragraph or earlier table.
                 context = [heading] if heading else []
+                for footer in table.find_all("tfoot", recursive=False):
+                    note = _block_text(footer)
+                    if note and note not in context:
+                        context.append(note)
                 previous = table.find_previous_sibling()
                 if previous and previous.name in {"p", "div", "h2", "h3", "h4"}:
                     note = _block_text(previous)
@@ -516,11 +516,27 @@ class ExtractionService:
             metadata_title = str(reader.metadata.title).strip() if reader.metadata and reader.metadata.title else ""
             title = metadata_title or urlsplit(url).path.rstrip("/").rsplit("/", 1)[-1] or "PDF document"
             sections = []
-            for page_number, page in enumerate(reader.pages, start=1):
-                content = (page.extract_text() or "").strip()
-                if content:
-                    sections.append({"title": f"{title} — page {page_number}", "content": content, "path": f"pdf:page:{page_number}", "level": 1})
-            warnings = [] if sections else [("partial", "The PDF contains no extractable text; it may be scanned or image-only.")]
+            skipped = 0
+            for number, page in enumerate(reader.pages, start=1):
+                # A broken font or image-only page must not discard other pages.
+                content = ""
+                for options in ({"extraction_mode": "layout", "layout_mode_space_vertically": False}, {}):
+                    try:
+                        content = (page.extract_text(**options) or "").strip()
+                    except Exception:
+                        continue
+                    if content:
+                        break
+                if not content:
+                    skipped += 1
+                    continue
+                sections.append({"title": f"{title} — page {number}", "content": content,
+                                 "path": f"pdf:page:{number}", "level": 1})
+            warnings = []
+            if not sections:
+                warnings.append(("partial", "The PDF contains no extractable text; it may be scanned or image-only."))
+            elif skipped:
+                warnings.append(("partial", f"{skipped} PDF pages had no readable text."))
             return ExtractedDocument(title, url, raw_sections=sections, warnings=warnings)
         except Exception:
             return ExtractedDocument("PDF document", url, warnings=[("partial", "The PDF could not be parsed into searchable text.")])

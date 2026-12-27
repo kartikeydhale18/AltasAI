@@ -1,48 +1,48 @@
-"""Coordinate safe fetch, extraction, persistence, and outline ranking."""
-
+"""Inspection v2: acquire, extract, rank, budget, then publish durable slice IDs."""
+import asyncio
 import hashlib
-import json
-import re
-
-from rank_bm25 import BM25Plus
 
 from app.config import get_settings
+from app.exceptions import AppError
 from app.models.page import PageRecord
+from app.models.slice import SliceRecord
 from app.models.warning import WarningRecord
 from app.repositories.page_repository import PageRepository
 from app.repositories.slice_repository import SliceRepository
+from app.schemas.common import MAX_INSPECT_RESPONSE_BYTES, WarningOut
 from app.schemas.inspect import InspectResponse, SliceOutline
 from app.services.extraction_service import ExtractionService
-from app.services.fetch_service import FetchService
+from app.services.fetch_service import FetchService, FetchedPage
+from app.services.ranking_service import RankingService, outline_title as _outline_title, tokens
 from app.services.slicing_service import SlicingService
-from app.utils.token_estimator import estimate_tokens
+from app.services.table_evidence import comparison_tables
 from app.utils.url_utils import canonicalize_url
 
-
-EXTRACTOR_VERSION = "flame-document-5"
-
-
-def _tokens(text: str) -> list[str]:
-    normalized = re.sub(r"\bfy(?=(?:19|20)\d{2}\b)", "", text.casefold())
-    return re.findall(r"\w+", normalized)
+EXTRACTOR_VERSION = "flame-inspect-v2.3"
 
 
-def _outline_title(record, terms: set[str]) -> str:
-    """Give anonymous tables a matching row label without changing stored data."""
-    if getattr(record, "kind", None) != "table" or not re.fullmatch(r"Table \d+(?: \(part \d+/\d+\))?", record.title):
-        return record.title
-    best, label = 0, ""
-    for row in record.content.splitlines():
-        cell = next((part.strip() for part in re.split(r"(?<!\\)\|", row) if part.strip()), "")
-        overlap = len(terms.intersection(_tokens(cell)))
-        if overlap > best:
-            best, label = overlap, cell.replace(r"\|", "|")
-    return f"{record.title} — {label[:100]}" if label else record.title
+def _plan(records: list[SliceRecord], query: str, warnings: list[WarningOut]) -> InspectResponse:
+    """Measure encoded entries once, reserving room for warnings before trimming."""
+    limit = get_settings().max_inspect_slices
+    terms = set(tokens(query))
+    entries = [
+        SliceOutline(slice_id=s.slice_id, kind=s.kind, title=_outline_title(s, terms),
+                     tokens=s.token_estimate)
+        for s in records[:limit]
+    ]
+    sizes = [len(item.model_dump_json().encode()) for item in entries]
+    remaining = sum(sizes) + max(0, len(entries) - 1)
+    envelope = InspectResponse(outline=[], warnings=warnings)
+    if len(records) > limit or remaining + len(envelope.model_dump_json().encode()) > MAX_INSPECT_RESPONSE_BYTES:
+        envelope.warnings.append(WarningOut(code="partial", detail="Outline limited to the highest ranked slices."))
+        budget = MAX_INSPECT_RESPONSE_BYTES - len(envelope.model_dump_json().encode())
+        while entries and remaining > budget:
+            entries.pop()
+            remaining -= sizes.pop() + bool(entries)
+    return InspectResponse(outline=entries, warnings=envelope.warnings)
 
 
 class InspectionService:
-    """Fetch a page and return a ranked outline whose IDs are persisted."""
-
     def __init__(self) -> None:
         self.fetcher = FetchService()
         self.extractor = ExtractionService()
@@ -50,102 +50,50 @@ class InspectionService:
         self.pages = PageRepository()
         self.slices = SliceRepository()
 
-    async def inspect_page(self, url: str, query: str) -> InspectResponse:
-        fetched = await self.fetcher.fetch(url)
-        canonical_url = canonicalize_url(fetched.final_url)
-        document = self.extractor.extract(fetched.body, canonical_url, fetched.content_type)
-        # A document's canonical link can intentionally point at a different
-        # version path. Keep persistence and /open tied to the URL we fetched.
-        document.canonical_url = canonical_url
-        # Identical bytes can mean different text under different charsets.
-        # Keep pre-upgrade slices addressable when extraction rules change.
-        version = hashlib.sha256()
-        version.update(f"{EXTRACTOR_VERSION}\0{fetched.content_type}\0".encode())
-        version.update(fetched.body)
-        content_hash = version.hexdigest()
-        page_slices = self.slicer.build_slices(0, content_hash, document)
-        settings = get_settings()
-        ranked_records = self._rank_records(page_slices, query)
-        selected_records = ranked_records[:settings.max_inspect_slices]
-        was_truncated = len(ranked_records) > len(selected_records)
-        if was_truncated:
-            document.warnings.append(("partial", f"Only the top {settings.max_inspect_slices} relevant slices were retained."))
-        page = PageRecord(
-            canonical_url=canonical_url,
-            original_url=url,
-            title=document.title,
-            fetched_at=fetched.fetched_at,
-            content_hash=content_hash,
-            extractor_version=EXTRACTOR_VERSION,
-            published_date=document.published_date,
-            modified_date=document.modified_date,
-            http_status=fetched.status_code,
-            content_type=fetched.content_type,
-            status="success" if not document.warnings else "partial",
-        )
-        page = self.pages.save_page(page)
-        if page.id is None:
-            raise RuntimeError("Page repository did not return a persisted page ID.")
-        for record in selected_records:
-            record.page_id = page.id
-        saved_records = self.slices.save_slices(page.id, selected_records)
-        saved_by_id = {record.slice_id: record for record in saved_records}
-        slice_records = [saved_by_id[record.slice_id] for record in selected_records if record.slice_id in saved_by_id]
-
-        warnings = [WarningRecord(page_id=page.id, code=code, detail=detail[:300]) for code, detail in document.warnings]
-        if warnings:
-            self.pages.save_warnings(page.id, warnings)
-
-        # Preserve relevance order through serialization and byte-budget trimming.
-        terms = set(_tokens(query))
-        outline = [
-            SliceOutline(slice_id=s.slice_id, kind=s.kind, title=_outline_title(s, terms),
-                         tokens=s.token_estimate or estimate_tokens(s.content))
-            for s in slice_records
-        ]
-        public_warnings = [{"code": warning.code, "detail": warning.detail} for warning in warnings]
-        # Keep within the contract byte budget, trimming only complete outline entries.
-        while True:
-            response = InspectResponse(outline=outline, warnings=public_warnings)
-            size = len(json.dumps(response.model_dump(), ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
-            if size <= 65_536 or not outline:
-                return response
-            outline.pop()
-            if not public_warnings:
-                public_warnings = [{"code": "partial", "detail": "Outline was shortened to fit the response size limit."}]
-
     @staticmethod
-    def _rank_records(records, query: str):
-        if not records:
-            return []
-        if not query.strip():
-            return sorted(records, key=lambda item: item.ordinal)
-        query_tokens = _tokens(query)
-        terms = set(query_tokens)
-        # Score the same descriptive row label that the caller sees in the outline.
-        corpus = [_tokens(f"{_outline_title(item, terms)} {item.content}") or [""] for item in records]
+    def _rank_records(records, query):
+        return RankingService.rank_slices(query, records)
+
+    async def inspect_page(self, url: str, query: str) -> InspectResponse:
         try:
-            scores = BM25Plus(corpus, delta=0).get_scores(query_tokens)
-            # A query inside a continuous script may have no word boundaries.
-            # Preserve ordinary BM25 ordering when it already found matches.
-            if query_tokens and not scores.any():
-                phrase = query.strip().casefold()
-                return sorted(records, key=lambda item: (phrase not in item.content.casefold(), item.ordinal))
+            async with asyncio.timeout(get_settings().http_timeout_seconds):
+                source = await self.fetcher.fetch(url)
+        except TimeoutError:
+            raise AppError("blocked", "Document fetch exceeded the time limit.", 504) from None
+        # Parsing, scoring and SQLite writes must not block concurrent /find or /open calls.
+        return await asyncio.to_thread(self._process, source, url, query)
 
-            def weighted(score: float, item) -> float:
-                raw = float(score)
-                if raw <= 0:
-                    return raw
-                token_count = getattr(item, "token_estimate", 0)
-                length_factor = 0.4 + 0.6 * min(1.0, token_count / 20.0)
-                return raw * length_factor
+    def _process(self, source: FetchedPage, requested: str, query: str) -> InspectResponse:
+        url = canonicalize_url(source.final_url)
+        doc = self.extractor.extract(source.body, url, source.content_type)
+        doc.canonical_url = url
+        version = hashlib.sha256(f"{EXTRACTOR_VERSION}\0{source.content_type}\0".encode())
+        version.update(source.body)
+        digest = version.hexdigest()
+        doc.raw_tables.extend(comparison_tables(doc.raw_tables, query))
+        records = self.slicer.build_slices(0, digest, doc)
+        ranked = self._rank_records(records, query)
+        warnings = [WarningOut(code=code, detail=detail[:300]) for code, detail in doc.warnings]
+        response = _plan(ranked, query, warnings)
+        page = PageRecord(
+            canonical_url=url, original_url=requested, title=doc.title, fetched_at=source.fetched_at,
+            content_hash=digest, extractor_version=EXTRACTOR_VERSION, published_date=doc.published_date,
+            modified_date=doc.modified_date, http_status=source.status_code, content_type=source.content_type,
+            status="partial" if response.warnings else "success",
+        )
+        self._publish(page, ranked[:len(response.outline)], response.warnings)
+        return response
 
-            return [
-                item
-                for _, item in sorted(
-                    zip(scores, records),
-                    key=lambda pair: (-weighted(pair[0], pair[1]), pair[1].ordinal),
-                )
-            ]
-        except (ValueError, ZeroDivisionError):
-            return sorted(records, key=lambda item: item.ordinal)
+    def _publish(self, page: PageRecord, records: list[SliceRecord], warnings: list[WarningOut]) -> None:
+        page_id = self.pages.save_page(page).id
+        if page_id is None:
+            raise AppError("internal", "Document storage failed.", 500)
+        for record in records:
+            record.page_id = page_id
+        saved = self.slices.save_slices(page_id, records)
+        if {s.slice_id for s in saved} != {s.slice_id for s in records}:
+            raise AppError("internal", "Incomplete slice storage.", 500)
+        if warnings:
+            self.pages.save_warnings(page_id, [
+                WarningRecord(page_id=page_id, code=w.code, detail=w.detail) for w in warnings
+            ])

@@ -292,4 +292,7 @@ def test_literal_pipe_is_not_a_column_in_outline_or_split_header():
     record = SimpleNamespace(kind="table", title="Table 1", content=text)
     assert _outline_title(record, {"lunch"}) == "Table 1 — Café | lunch"
     header = "| Metric \\| unit | Value |\n| A | 42 |"
-    assert _split_table(header)[0].splitlines()[1] == "--- | ---"
+    result = _split_table(header)[0].splitlines()
+    assert result[0] == r"| Metric \| unit | Value |"
+    assert result[1] == "| --- | --- |"
+    assert result[2] == "| A | 42 |"

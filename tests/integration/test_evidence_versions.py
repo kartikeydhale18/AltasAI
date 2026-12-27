@@ -106,6 +106,7 @@ def test_open_preserves_table_scale_and_article_footer(evidence):
     <footer>Updated June 12</footer></article><footer>Site menu</footer>"""
     outline = inspect(markup, "Revenue")
     table = read(next(item for item in outline if item["kind"] == "table"))
-    assert "USD millions" in table and "Revenue | 42" in table
+    assert "USD millions" in table and "Revenue: 42." in table
+    assert "|" not in table
     text = " ".join(read(item) for item in outline)
     assert "Updated June 12" in text and "Site menu" not in text

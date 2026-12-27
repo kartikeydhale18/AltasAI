@@ -94,3 +94,46 @@ then an `outline` entry to an open request's `slice_id`. Check for empty lists,
 warning codes, errors or zero `content_chars`. Identifiers only match within
 one process. The trace omits raw queries, URLs, credentials and evidence text.
 It cannot show which facts the remote grader expected or whether a task passed.
+
+### Inspection v2
+
+The public `agent-search/1` flow remains unchanged. Pass the URL returned by
+`/find` and the query to `/inspect`, then send the original URL and a returned
+`slice_id` to `/open`. The engine stores the selected evidence before returning
+the outline. A query can change its order without changing the underlying IDs.
+
+- Fetching uses one overall network deadline with at most one retry for transient
+  gateway errors. Denials, rate limits and explicit backoff requests are respected.
+- Extraction runs off the event loop. Page dates can come from labeled metadata
+  or unambiguous article JSON-LD. PDF extraction tries layout mode, then plain
+  text per page. Image-only pages are reported as partial when unreadable.
+- Ranking combines BM25, query coverage, proximity and fiscal-year and row
+  matches. Large tables with multiple requested row labels can also produce a
+  selected-rows slice containing original rows and headers from the same table.
+- The outline is limited to 200 entries and 64 KiB. Original and redirected
+  URLs and previously published page versions remain available through SQLite.
+
+Run `.venv/bin/python -m pytest -q tests/integration/test_inspect_v2.py` for the
+offline pipeline tests, or use the diagnostic check above for a live smoke test.
+Neither test yields an official practice score.
+
+### Grader-readable evidence
+
+Inspection emits Markdown tables with a header and separator, repeating the
+header and source context across slices. Headerless rows become plain
+source-ordered statements so a lone pipe row cannot be mistaken for a table.
+Explicit table footers remain attached as context. This preserves year and
+unit associations where the source supplies them. The extractor version changes
+for newly indexed pages, and previously stored IDs remain openable.
+
+The offline audit uses annotated source snippets to measure formatting and
+fact retention. Run it with `PYTHONPATH=. python scripts/audit_readable_evidence.py`.
+It does not estimate the official score.
+
+### Search availability
+
+When Tavily returns a plan-limit response (HTTP 432 or 433), FLAME can use
+public Wikipedia search for up to five minutes before trying Tavily again.
+This fallback is limited to Wikipedia articles and may miss primary sources.
+Set `WIKIPEDIA_FALLBACK_ENABLED=false` to disable it. Supplied search URLs
+continue to use the supplied provider.

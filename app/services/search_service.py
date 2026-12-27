@@ -1,5 +1,6 @@
 import asyncio
 import re
+from time import monotonic
 from collections import Counter
 from urllib.parse import urlsplit
 from datetime import datetime, timezone
@@ -13,6 +14,7 @@ from app.providers.search.cooldown import ProviderCooldown
 from app.providers.search.cpp import reference_topic, vector_topics
 from app.providers.search.supplied_url import SuppliedSearchURLProvider
 from app.providers.search.tavily import TavilySearchProvider
+from app.providers.search.wikipedia import WikipediaSearchProvider, reference_query
 from app.schemas.common import MAX_FIND_RESPONSE_BYTES
 from app.schemas.find import FindResponse, FindResult, FreshnessFilter, SearchSource
 from app.services.search_discovery import discovery_score
@@ -24,6 +26,20 @@ from app.services.search_scoring import bm25_scores, candidate
 class SearchService:
     def __init__(self):
         self.cooldown = ProviderCooldown()
+        self.quota_until = 0.0
+
+    async def _search_with_fallback(self, provider, query, role, cfg):
+        if cfg.wikipedia_fallback_enabled and monotonic() < self.quota_until:
+            return await WikipediaSearchProvider(min(4, cfg.http_timeout_seconds), cfg.user_agent).search(query, role)
+        try:
+            return await provider.search(query, role)
+        except httpx.HTTPStatusError as exc:
+            if not cfg.wikipedia_fallback_enabled or exc.response.status_code not in (432, 433):
+                raise
+            # Avoid repeated calls against an exhausted plan. Supplied URLs
+            # never use this fallback.
+            self.quota_until = monotonic() + 300
+            return await WikipediaSearchProvider(min(4, cfg.http_timeout_seconds), cfg.user_agent).search(query, role)
 
     async def find_sources(
         self,
@@ -41,7 +57,10 @@ class SearchService:
                                                      freshness.max_age_days if freshness else None,
                                                      cooldown=self.cooldown))
             async with asyncio.timeout(cfg.http_timeout_seconds):
-                rows = await provider.search(query, role)
+                if source:
+                    rows = await provider.search(query, role)
+                else:
+                    rows = await self._search_with_fallback(provider, query, role, cfg)
         except (httpx.HTTPError, httpx.InvalidURL, OSError, ValueError) as exc:
             raise AppError("internal", "Search provider request failed.", 502) from exc
 
@@ -65,6 +84,12 @@ class SearchService:
                              freshness.max_age_days if freshness else None, related=related)
             if item:
                 key, score, result = item
+                if row.source_name == "Wikipedia":
+                    score += 0.3 / position
+                    # Prefer the article about the requested subject over
+                    # articles that merely mention the same words.
+                    if words(row.title) == words(reference_query(query)):
+                        score += 0.75
                 if source is None and row.raw_score is not None:
                     score += discovery_score(query, row, result, row.batch_rank or position)
                 score += constraints.adjust(result, row.snippet, terms)
