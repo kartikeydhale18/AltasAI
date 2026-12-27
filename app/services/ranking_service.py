@@ -118,6 +118,24 @@ def outline_title(record: SliceRecord, terms: set[str]) -> str:
         label = row_label(record.content, terms)
         if label:
             return f"{record.title} — {label}"
+    if (getattr(record, "kind", None) == "section"
+            and (re.search(r"\bpart \d+/\d+\b", record.title, re.I)
+                 or record.title == "Selected passages")):
+        # Generic part numbers give the caller little help choosing /open.
+        # Use a short verbatim excerpt from the stored passage.
+        wanted = terms - _STOP
+        sentences = re.split(r"(?<=[.!?])\s+|\n+", record.content)
+        candidates = []
+        for sentence in sentences:
+            sentence = sentence.strip()
+            overlap = len(wanted & set(tokens(sentence)))
+            if overlap >= 2:
+                candidates.append((overlap, bool(re.search(r"\d", sentence)), sentence))
+        if candidates:
+            excerpt = max(candidates, key=lambda c: (c[0], c[1]))[2]
+            if len(excerpt) > 110:
+                excerpt = excerpt[:110].rsplit(" ", 1)[0] + "…"
+            return f"{record.title} — {excerpt}"
     return record.title
 
 
