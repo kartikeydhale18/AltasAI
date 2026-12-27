@@ -101,7 +101,7 @@ header and source context across slices. Headerless rows become plain
 source-ordered statements so a lone pipe row cannot be mistaken for a table.
 Explicit table footers remain attached as context. This preserves year and
 unit associations where the source supplies them. The extractor version changes
-for newly indexed pages, and previously stored IDs remain openable.
+for newly indexed pages, and the previously stored IDs remain openable.
 
 The offline audit uses annotated source snippets to measure formatting and
 fact retention. Run it with `PYTHONPATH=. python scripts/audit_readable_evidence.py`.
