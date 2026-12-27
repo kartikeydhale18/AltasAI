@@ -1,6 +1,9 @@
 """Inspection v2: acquire, extract, rank, budget, then publish durable slice IDs."""
 import asyncio
 import hashlib
+from time import perf_counter
+from app.benchmark_trace import record
+from app.services.benchmark_account import scoped, remember
 
 from app.config import get_settings
 from app.exceptions import AppError
@@ -17,10 +20,10 @@ from app.services.hybrid import rerank
 from app.services.ranking_service import needs_semantic_ranking
 from app.services.ranking_service import RankingService, outline_title as _outline_title, tokens
 from app.services.slicing_service import SlicingService
-from app.services.table_evidence import comparison_tables
+from app.services.table_evidence import comparison_tables, align_periods
 from app.utils.url_utils import canonicalize_url
 
-EXTRACTOR_VERSION = "flame-inspect-v2.3"
+EXTRACTOR_VERSION = "flame-inspect-v2.4"
 
 
 def _plan(records: list[SliceRecord], query: str, warnings: list[WarningOut]) -> InspectResponse:
@@ -56,29 +59,39 @@ class InspectionService:
     def _rank_records(records, query):
         return RankingService.rank_slices(query, records)
 
-    async def inspect_page(self, url: str, query: str) -> InspectResponse:
+    async def inspect_page(self, url: str, query: str, account=None) -> InspectResponse:
+        start = perf_counter()
+        account = account if scoped(url, account) else None
         try:
             async with asyncio.timeout(get_settings().http_timeout_seconds):
-                source = await self.fetcher.fetch(url)
+                source = await self.fetcher.fetch(url, account) if account else await self.fetcher.fetch(url)
         except TimeoutError:
             raise AppError("blocked", "Document fetch exceeded the time limit.", 504) from None
+        record(fetch_ms=round(1000*(perf_counter()-start)), document_bytes=len(source.body))
         # Parsing, scoring and SQLite writes must not block concurrent /find or /open calls.
-        return await asyncio.to_thread(self._process, source, url, query)
+        return await asyncio.to_thread(self._process, source, url, query, account)
 
-    def _process(self, source: FetchedPage, requested: str, query: str) -> InspectResponse:
+    def _process(self, source: FetchedPage, requested: str, query: str, account=None) -> InspectResponse:
         url = canonicalize_url(source.final_url)
+        start = perf_counter()
         doc = self.extractor.extract(source.body, url, source.content_type)
         doc.canonical_url = url
         version = hashlib.sha256(f"{EXTRACTOR_VERSION}\0{source.content_type}\0".encode())
         version.update(source.body)
         digest = version.hexdigest()
+        for table in doc.raw_tables:
+            table["content"] = align_periods(table["content"])
         doc.raw_tables.extend(comparison_tables(doc.raw_tables, query))
         records = self.slicer.build_slices(0, digest, doc)
         ranked = self._rank_records(records, query)
+        record(extract_rank_ms=round(1000*(perf_counter()-start)), candidate_slices=len(records),
+               tables=len(doc.raw_tables), semantic="skipped")
+        start = perf_counter()
         mode = get_settings().ranking_mode
-        if (needs_semantic_ranking(mode, query, ranked)
+        if (not account and needs_semantic_ranking(mode, query, ranked)
                 and hasattr(self.slices, "db_path")):
             ranked = rerank(query, ranked, self.slices.db_path, adaptive=mode == "adaptive")
+        record(rerank_ms=round(1000*(perf_counter()-start)))
         warnings = [WarningOut(code=code, detail=detail[:300]) for code, detail in doc.warnings]
         response = _plan(ranked, query, warnings)
         page = PageRecord(
@@ -87,7 +100,11 @@ class InspectionService:
             modified_date=doc.modified_date, http_status=source.status_code, content_type=source.content_type,
             status="partial" if response.warnings else "success",
         )
-        self._publish(page, ranked[:len(response.outline)], response.warnings)
+        selected = ranked[:len(response.outline)]
+        if account:
+            remember(requested, account, page, selected, response.warnings)
+        else:
+            self._publish(page, selected, response.warnings)
         return response
 
     def _publish(self, page: PageRecord, records: list[SliceRecord], warnings: list[WarningOut]) -> None:

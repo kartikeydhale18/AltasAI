@@ -39,3 +39,34 @@ def comparison_tables(tables: list[dict], query: str) -> list[dict]:
         views.append({**table, "title": table["title"][:160] + " (selected rows)",
                       "content": content, "path": f"selection:{index}:{sha256_hex(content)}"})
     return views
+
+
+def align_periods(content: str) -> str:
+    """Join numeric cells to period headings in spacer-heavy financial tables."""
+    lines = content.splitlines()
+    if len(lines) < 2 or any("---" in line and not line.strip("|:- ") for line in lines):
+        return content
+    rows = [[c.strip() for c in re.split(r"(?<!\\)\|", line.strip()[1:-1])] for line in lines]
+    header = rows[0]
+    dates = [i for i, c in enumerate(header) if re.search(r"\b(?:19|20)\d{2}\b", c)]
+    if len(dates) < 2 or dates[0] == 0 or any(c and i not in dates and i != 0 for i,c in enumerate(header)):
+        return content
+    if any(len(row) != len(header) for row in rows):
+        return content
+    # Collapse only empty layout columns and adjacent currency/parenthesis markers.
+    # Colspan headers often start one column before the value.
+    starts = [1] + dates[1:] + [len(header)]
+    for j in range(1, len(dates)):
+        while starts[j] > dates[j-1]+1 and all(
+                row[starts[j]-1] in {"", "$", "€", "£", "("} for row in rows[1:]):
+            starts[j] -= 1
+    output = [[header[0] or "Metric", *(header[i] for i in dates)], ["---"] * (1+len(dates))]
+    for row in rows[1:]:
+        out = [row[0]]
+        for a,b in zip(starts, starts[1:]):
+            cells = [c for c in row[a:b] if c]
+            if sum(c not in {"$", "€", "£", "(", ")", "%"} for c in cells) > 1:
+                return content
+            out.append("".join(cells))
+        output.append(out)
+    return "\n".join("| " + " | ".join(row) + " |" for row in output)

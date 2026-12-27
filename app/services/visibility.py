@@ -36,7 +36,7 @@ def remove_hidden(soup, hidden_text):
             classes = classes.split()
         selectors = [node.name, "#" + node.get("id", ""), *("." + c for c in classes)]
         matches = [rule for selector in selectors for rule in rules.get(selector, ())]
-        if node.has_attr("style"):
+        if node.has_attr("style") and re.search(r"display|visibility|\\", node["style"], re.I):
             matches.append((4, 0, 0, _declarations(node["style"])))
         chosen = {}
         for specificity, line, column, declarations in matches:

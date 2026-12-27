@@ -9,6 +9,8 @@ import httpx
 
 from app.api.error_handlers import AppError
 from app.config import get_settings
+from app.benchmark_trace import record
+from app.services.search_intent import primary_sources, document_links
 from app.providers.search.adaptive import strong_candidate
 from app.providers.search.cooldown import ProviderCooldown, retry_seconds
 from app.providers.search.cpp import reference_topic, vector_topics
@@ -34,6 +36,7 @@ class SearchService:
         self.wiki_lock = asyncio.Lock()
 
     async def _wiki_search(self, query, role, cfg, public_lookup):
+        record(provider="wikipedia")
         provider = WikipediaSearchProvider(min(4, cfg.http_timeout_seconds), cfg.user_agent, self.wiki_client)
         # Only the subject is sent to Wikipedia. Re-score the original rows
         # for each query, role and freshness filter on every hit.
@@ -80,6 +83,7 @@ class SearchService:
             await asyncio.sleep(0.25)
 
     async def _search_with_fallback(self, provider, query, role, cfg, public_lookup=True):
+        record(provider="tavily")
         if not cfg.wikipedia_fallback_enabled:
             return await provider.search(query, role)
         # Reserve time for public reference lookups only. Arbitrary technical
@@ -93,6 +97,7 @@ class SearchService:
                 return await provider.search(query, role)
             except httpx.HTTPStatusError as exc:
                 status = exc.response.status_code
+                record(primary_status=status)
                 header = exc.response.headers.get("Retry-After")
                 if status in (432, 433):
                     self.quota_until = max(self.quota_until, monotonic() + max(300, retry_seconds(header)))
@@ -101,6 +106,12 @@ class SearchService:
             except (TimeoutError, httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError):
                 if not reference:
                     raise
+        links = list(document_links(query))
+        if links:
+            record(provider="identifier")
+            return links
+        if primary_sources(query):
+            raise AppError("internal", "Primary document search unavailable.", 502)
         return await self._wiki_search(query, role, cfg, public_lookup)
 
     async def find_sources(
@@ -110,6 +121,7 @@ class SearchService:
         freshness: FreshnessFilter | None = None,
         source: SearchSource | None = None,
         public_lookup: bool = True,
+        account=None,
     ) -> list[FindResult]:
         cfg = get_settings()
         if not query.strip():
@@ -121,12 +133,19 @@ class SearchService:
                                                      cooldown=self.cooldown))
             async with asyncio.timeout(cfg.http_timeout_seconds):
                 if source:
+                    record(provider="supplied")
+                    provider.account = account
                     rows = await provider.search(query, role)
                 else:
                     rows = await self._search_with_fallback(provider, query, role, cfg, public_lookup)
         except (httpx.HTTPError, httpx.InvalidURL, OSError, ValueError) as exc:
             raise AppError("internal", "Search provider request failed.", 502) from exc
 
+        if not source:
+            existing_urls = {r.url for r in rows}
+            rows = [*rows, *(r for r in document_links(query) if r.url not in existing_urls)]
+        record(candidates=len(rows))
+        targets = primary_sources(query) if not source else ()
         constraints = Constraints.parse(query)
         topics = vector_topics(query)
         terms = query_terms(query)
@@ -148,6 +167,20 @@ class SearchService:
                              freshness.max_age_days if freshness else None, related=related)
             if item:
                 key, score, result = item
+                if targets:
+                    link = urlsplit(result.url)
+                    if any(link.hostname == d or link.hostname.endswith("." + d) for d in targets):
+                        score += 0.35
+                        if link.hostname == "www.rfc-editor.org" and link.path.endswith(".html"):
+                            score += 0.35
+                        if targets == ("sec.gov",):
+                            years = set(re.findall(r"(?:19|20)\d{2}", query))
+                            if any(y in result.title or y in link.path for y in years):
+                                score += 0.2
+                        if targets == ("sec.gov",) and "/archives/edgar/data/" in link.path.lower():
+                            score += 0.18
+                            if re.search(r"\b(?:exhibit|ex-\d+|10-q|8-k)\b", result.title, re.I):
+                                score -= 0.5
                 if row.source_name == "Wikipedia":
                     score += 0.3 / position
                     # Prefer the article about the requested subject over
@@ -243,4 +276,5 @@ class SearchService:
                     uncovered -= words(result.title + " " + host + urlsplit(result.url).path)
             if len(results) == cfg.max_find_results:
                 break
+        record(returned=len(results), distinct_hosts=len(counts))
         return results

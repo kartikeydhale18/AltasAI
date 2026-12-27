@@ -21,7 +21,10 @@ def row_label(content: str, terms: set[str]) -> str:
         if len(cells) < 2:
             continue
         cell = next((v.strip() for v in cells if v.strip()), "")
-        matches = len(terms.intersection(tokens(cell)))
+        label_tokens = set(tokens(cell))
+        matches = len(terms.intersection(label_tokens))
+        if matches:
+            matches += 0.5 * matches / len(label_tokens)
         if matches > best:
             best, label = matches, cell.replace(r"\|", "|")
     return label[:100]
@@ -138,6 +141,9 @@ class RankingService:
                 score += 0.18
             if years:
                 score += 0.25 * len(years & present) / len(years)
+            title_terms = tokens(re.sub(r"^\d+(?:\.\d+)*\.\s+", "", item.title))
+            if len(title_terms) >= 2 and f" {' '.join(title_terms)} " in f" {' '.join(terms)} ":
+                score += 0.65
             if getattr(item, "kind", None) == "section":
                 score += 0.18 * factual_prose(item.content, subject, years)
                 if re.search(r"\b(?:this report discusses|this guide covers|see (?:the )?table of contents)\b",
@@ -147,6 +153,16 @@ class RankingService:
             if getattr(item, "kind", None) == "table":
                 support = _table_support(item.content, subject)
                 score += support
+                if support and any(re.fullmatch(r"(?:19|20)\d{2}", w)
+                                   for w in tokens(item.content.split("\n", 1)[0])):
+                    for line in item.content.splitlines():
+                        cells = [c.strip() for c in line.split("|") if c.strip()]
+                        if len(cells) < 2 or not re.search(r"\d", " ".join(cells[1:])):
+                            continue
+                        label = tokens(cells[0])
+                        if len(label) >= 2 and f" {' '.join(label)} " in f" {' '.join(terms)} ":
+                            score += 0.85
+                            break
                 if readable_table(item.content):
                     score += 0.12
                 elif "|" in item.content:
@@ -156,6 +172,8 @@ class RankingService:
                 if support and years:
                     header = set(tokens("\n".join(item.content.splitlines()[:3])))
                     score += 0.3 * support * len(header & years) / len(years)
+            if len(re.findall(r"(?m)^\s*\d+(?:\.\d+)*\.\s+[^\n]{2,90}$", item.content)) >= 6:
+                score -= 0.65  # A dense index of numbered headings rarely contains the answer.
             ranked.append((score, item))
         return [item for _, item in sorted(ranked, key=lambda pair: (-pair[0], pair[1].ordinal))]
 

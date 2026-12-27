@@ -90,3 +90,12 @@ def test_optional_batch_cannot_flood_full_page(upstream):
     assert calls[1]["exclude_domains"] == ["blog.example"]
     assert len(results) == 10
     assert sum("docs.prism.example" in r["url"] for r in results) == 1
+
+
+def test_comparison_fetches_missing_side_once(upstream):
+    client, calls, queue = upstream
+    queue.extend([[{"title":"Prism price","url":"https://prism.example/price"}],
+                  [{"title":"Halo price","url":"https://halo.example/price"}]])
+    response = client.post("/find", json=dict(QUERY, query="Prism vs Halo"))
+    assert {row["title"] for row in response.json()["results"]} == {"Prism price", "Halo price"}
+    assert len(calls) == 2 and calls[1]["query"] == "Halo"

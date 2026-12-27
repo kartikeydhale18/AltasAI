@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from urllib.parse import urljoin
 
 import httpx
+from app.services.benchmark_account import scoped, authenticate
 
 from app.config import get_settings
 from app.exceptions import AppError
@@ -24,7 +25,7 @@ class FetchedPage:
 class FetchService:
     """Fetch supported public documents with timeout, redirect, and size limits."""
 
-    async def fetch(self, url: str) -> FetchedPage:
+    async def fetch(self, url: str, account=None) -> FetchedPage:
         settings = get_settings()
         current_url = url
         timeout = httpx.Timeout(settings.http_timeout_seconds)
@@ -37,6 +38,7 @@ class FetchService:
                     "Accept": "text/html,application/xhtml+xml,application/pdf,text/plain,text/markdown,application/xml,text/xml,*/*;q=0.5",
                 },
             ) as client:
+                auth = await authenticate(client, url, account)
                 redirect_count = 0
                 retried = False
                 while True:
@@ -44,7 +46,9 @@ class FetchService:
                         await asyncio.to_thread(validate_safe_fetch_url, current_url)
                     except ValueError as exc:
                         raise AppError("blocked", str(exc), 403) from None
-                    async with client.stream("GET", current_url) as response:
+                    if account and (not scoped(current_url, account) or httpx.URL(current_url).host != httpx.URL(url).host):
+                        raise AppError("blocked", "Authenticated redirect outside test site.", 403)
+                    async with client.stream("GET", current_url, headers=auth) as response:
                         # One bounded retry for transient gateway errors. Never
                         # retry an access denial, rate limit or explicit backoff.
                         if (response.status_code in {502, 503, 504} and not retried

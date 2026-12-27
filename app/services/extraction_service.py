@@ -315,6 +315,12 @@ class ExtractionService:
             if not header.find_parent(["article", "main", "section"]):
                 hidden_text.append(header.get_text(" ", strip=True))
                 header.decompose()
+        # Preserve powers represented by inline superscripts in standards.
+        for sup in soup.find_all("sup"):
+            if (isinstance(sup.previous_sibling, NavigableString)
+                    and re.search(r"\d$", str(sup.previous_sibling))
+                    and re.fullmatch(r"[+-]?\d+", sup.get_text()) and not sup.find("a")):
+                sup.replace_with("^" + sup.get_text())
         _prepare_svg_labels(soup)
 
         # Navigation links and generic buttons are common on public pages.
@@ -407,6 +413,16 @@ class ExtractionService:
                     if (len(note) <= 180 and not _SCALE.search(heading)
                             and _UNIT_NOTE.fullmatch(note)):
                         context.append(note)
+                if urlsplit(url).hostname in {"sec.gov", "www.sec.gov"}:
+                    # SEC financial statements often put units above the table wrapper.
+                    for parent in [table, table.parent]:
+                        prev = parent.find_previous_sibling()
+                        if not prev or prev.name not in {"p", "div", "span"} or prev.find("table"):
+                            continue
+                        note = _clean_text(prev.get_text(" ", strip=True))
+                        if 0 < len(note) <= 180 and _SCALE.search(note) and note not in context:
+                            context.append(note)
+                            break
                 tables.append({"title": heading or f"Table {ordinal + 1}", "context": " — ".join(context),
                                "content": content, "path": f"table:{ordinal + 1}"})
 

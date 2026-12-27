@@ -1,6 +1,7 @@
 """Optional semantic reranking adapted from feat/hybrid (cedf953)."""
 import hashlib
 import logging
+from app.benchmark_trace import record
 from functools import lru_cache
 from threading import Lock
 
@@ -60,12 +61,19 @@ def _scores(model, query, items, db_path, *, adaptive=False):
 def rerank(query, ranked, db_path, *, adaptive=False):
     """Fuse semantic rank with Inspect V2, which already boosts numeric tables."""
     try:
-        with _lock:
+        if not _lock.acquire(timeout=0.3 if adaptive else -1):
+            record(semantic="busy")
+            return ranked
+        try:
             model = _load()
             if model is None:
+                record(semantic="unavailable")
                 return ranked
             candidates = ranked[:16]
             scores = _scores(model, query, candidates, db_path, adaptive=adaptive)
+            record(semantic="used")
+        finally:
+            _lock.release()
         semantic = sorted(range(len(candidates)), key=lambda i: -scores[i])
         positions = {i: rank for rank, i in enumerate(semantic, 1)}
 
@@ -80,5 +88,6 @@ def rerank(query, ranked, db_path, *, adaptive=False):
             order.insert(0, 0)
         return [ranked[i] for i in order] + ranked[len(candidates):]
     except Exception:
+        record(semantic="failed")
         _log.exception("Semantic ranking failed. Keeping Inspect V2 order.")
         return ranked

@@ -1,4 +1,5 @@
 """Opt-in metadata-only tracing for local benchmark runs."""
+from contextvars import ContextVar
 import hashlib
 import json
 import logging
@@ -11,6 +12,15 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from app.schemas.common import MAX_OPEN_RESPONSE_BYTES
 
 logger = logging.getLogger("uvicorn.error")
+
+
+_details = ContextVar("benchmark_details", default=None)
+
+
+def record(**metrics):
+    fields = _details.get()
+    if fields is not None:
+        fields.update(metrics)
 
 
 class BenchmarkTrace:
@@ -46,6 +56,7 @@ class BenchmarkTrace:
 
         start = perf_counter()
         event = dict(endpoint=scope["path"], started_ns=time_ns(), status=None, bytes=0)
+        token = _details.set(event)
         request, response = bytearray(), bytearray()
 
         async def read():
@@ -67,11 +78,14 @@ class BenchmarkTrace:
         try:
             await self.app(scope, read, write)
         finally:
+            _details.reset(token)
             event["ms"] = round((perf_counter() - start) * 1000)
             try:
                 if len(request) > 65536 or len(response) != event["bytes"]:
                     raise ValueError
-                event.update(self.summarize(json.loads(request), json.loads(response)))
+                body = json.loads(request)
+                event.update(self.summarize(body, json.loads(response)))
+                event.update(account_present=bool(body.get("account")), supplied=bool(body.get("source")))
             except (TypeError, ValueError, KeyError, AttributeError, RecursionError):
                 event["incomplete"] = True
             try:

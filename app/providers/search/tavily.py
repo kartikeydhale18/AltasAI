@@ -1,5 +1,6 @@
 import asyncio
 import json
+import re
 from datetime import datetime, timedelta, timezone
 
 import httpx
@@ -86,6 +87,20 @@ class TavilySearchProvider:
                 rows = await fetch(options)
                 if rows:
                     break
+            # Keep a first batch while seeking evidence for a missing comparison side.
+            sides = re.split(r"\s+(?:vs\.?|versus)\s+", query, flags=re.I)
+            if len(sides) == 2 and get_settings().find_adaptive_search and rows:
+                covered = set().union(*(words(r.title + " " + r.snippet[:500]) for r in rows[:5]))
+                missing = [side for side in sides if words(side) - covered]
+                if len(missing) == 1:
+                    budget = min(2.5, self.timeout_seconds - (asyncio.get_running_loop().time() - started) - 0.25)
+                    if budget > 0:
+                        try:
+                            async with asyncio.timeout(budget):
+                                extra = await fetch({"query": missing[0], "max_results": 5})
+                            return rows + extra
+                        except (httpx.HTTPError, OSError, ValueError, AppError):
+                            return rows
             if len(attempts) != 1 or not get_settings().find_adaptive_search:
                 return rows
             alternate = followup_query(query, payload["query"], rows)

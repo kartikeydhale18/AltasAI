@@ -3,6 +3,7 @@ import json
 import socket
 
 import httpx
+from app.services.benchmark_account import authenticate, scoped
 from bs4 import BeautifulSoup
 
 from app.api.error_handlers import AppError
@@ -26,6 +27,7 @@ async def resolve(url: httpx.URL) -> str:
 
 class SuppliedSearchURLProvider:
     def __init__(self, search_url: str, timeout_seconds: float = 15.0) -> None:
+        self.account = None
         self.search_url = search_url
         self.timeout_seconds = timeout_seconds
 
@@ -33,13 +35,19 @@ class SuppliedSearchURLProvider:
         # The benchmark provides a complete URL, including its own query parameters.
         url = httpx.URL(self.search_url)
         async with httpx.AsyncClient(timeout=self.timeout_seconds, trust_env=False) as client:
+            private = scoped(self.search_url, self.account)
+            auth = await authenticate(client, self.search_url, self.account)
+            if private and not auth:
+                auth = {k: v for k, v in client.build_request("GET", url).headers.items() if k == "cookie"}
             for _ in range(get_settings().http_max_redirects + 1):
+                if private and (not scoped(str(url), self.account) or url.host != httpx.URL(self.search_url).host):
+                    raise AppError("blocked", "Test-site redirect outside account origin.", 403)
                 address = await resolve(url)
                 # Pin the validated address while preserving TLS and virtual hosting.
                 client.cookies.clear()
                 async with client.stream(
                     "GET", url.copy_with(host=address),
-                    headers={"Host": url.netloc.decode(), "Accept-Encoding": "identity", "Connection": "close"},
+                    headers={**auth, "Host": url.netloc.decode(), "Accept-Encoding": "identity", "Connection": "close"},
                     extensions={"sni_hostname": url.raw_host.decode()},
                 ) as response:
                     if response.has_redirect_location:

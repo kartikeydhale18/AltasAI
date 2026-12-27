@@ -12,4 +12,6 @@ async def inspect_endpoint(
     request: InspectRequest,
     service: InspectionService = Depends(get_inspection_service),
 ) -> InspectResponse:
+    if request.account:
+        return await service.inspect_page(request.url, request.query, account=request.account)
     return await service.inspect_page(url=request.url, query=request.query)

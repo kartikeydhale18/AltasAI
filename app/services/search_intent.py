@@ -74,6 +74,9 @@ def publisher_match(host: str, terms: set[str]) -> bool:
 
 
 def preferred_domains(query: str, role: str | None) -> list[str]:
+    targets = primary_sources(query)
+    if targets:
+        return list(targets)
     terms = words(query)
     related = set(related_terms(query))
     terms.update(related)
@@ -124,3 +127,31 @@ def related_terms(query: str) -> list[str]:
     if "deleted" in terms and ("get back" in text or "recover" in terms):
         extra.append("restore")
     return [word for word in extra if word not in terms]
+
+
+def primary_sources(query: str) -> tuple[str, ...]:
+    """Restrict explicit document requests to appropriate publisher collections."""
+    if re.search(r"\b10[ -]?k\b", query, re.I) and re.search(
+            r"\b(?:form|filing|assets?|balance|income|inventory|inventories|sec|fiscal|revenue|equipment|cash)\b|\b(?:FY)?20\d\d", query, re.I):
+        return ("sec.gov",)
+    if re.search(r"\bRFC\s*\d+\b|\bHTTP(?:/\d)?\b.*\b(?:caching|specification|frame.size|proxy.transformed)\b", query, re.I):
+        return ("rfc-editor.org", "ietf.org")
+    if re.search(r"\bPEP[ -]?\d+\b", query, re.I):
+        return ("peps.python.org", "docs.python.org")
+    if re.search(r"\bIANA\b", query, re.I):
+        return ("iana.org",)
+    if re.search(r"\b[a-z]+ v\. [a-z]+", query, re.I):
+        return ("law.justia.com", "courtlistener.com", "supremecourt.gov", "law.cornell.edu")
+    return ()
+
+
+def document_links(query: str):
+    """Resolve explicit standard IDs, even when general search is unavailable."""
+    from app.providers.search.base import RawSearchResult
+
+    for kind, number in re.findall(r"\b(RFC|PEP)[ -]?(\d{1,5})\b", query.upper())[:5]:
+        n = int(number)
+        if n:
+            url = (f"https://www.rfc-editor.org/rfc/rfc{n}.html" if kind == "RFC"
+                   else f"https://peps.python.org/pep-{n:04d}/")
+            yield RawSearchResult(url, f"{kind} {n}", source_name="Document identifier")

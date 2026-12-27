@@ -97,6 +97,7 @@ class PageRepository:
         warnings: list[WarningRecord] | None = None,
     ) -> PageRecord:
         with get_db(self.db_path) as conn:
+            conn.execute("BEGIN IMMEDIATE")  # Serialize the version lookup and insert.
             existing = conn.execute(
                 """
                 SELECT * FROM pages

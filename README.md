@@ -194,3 +194,19 @@ model, run `python -m scripts.benchmark_inspect` from the project root.
 It writes per-case results to `benchmark_inspect_<mode>.json`. Times exclude
 network access and model startup. The synthetic cases reuse two documents
 in both section orders and are intended for regression checks.
+
+### Traced practice runs
+
+Use `ENGINE_CMD='exec bash scripts/practice-engine.sh'` with the official runner.
+The launcher creates a separate SQLite file per run, enables adaptive search
+and ranking, sets a 15 MB fetch limit, disables HTTP access logs, and starts
+metadata tracing. Adaptive follow-up searches may use additional Tavily credits.
+Run `.venv/bin/python scripts/summarize_trace.py data/benchmark-<timestamp>.jsonl`
+for provider counts, status codes, empty replies and phase timings. A request
+over 20 seconds may still meet a designated large-source deadline.
+
+Private evidence for the benchmark's HTTPS test sites is available in memory
+for up to 30 minutes or 2,048 slices. Use the same account and URL for opening
+a slice. The client accepts a supplied cookie or a same-origin login form with
+username and password. Authenticated requests do not follow cross-origin
+redirects. No login automation for other hosts is provided.
