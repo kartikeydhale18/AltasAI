@@ -1,0 +1,52 @@
+[
+  {
+    "query": "AWS S3",
+    "publisher": "aws.amazon.com",
+    "topics": {"security": ["security", "encryption", "permissions", "access", "iam"], "finance": ["pricing", "cost", "billing"]},
+    "roles": ["security", "finance"],
+    "candidates": [
+      ["docs.aws.example/access", "AWS S3 IAM permissions", "security"],
+      ["docs.aws.example/encryption", "AWS S3 encryption", "security"],
+      ["docs.aws.example/isolation", "AWS S3 isolation", "security"],
+      ["docs.aws.example/compliance", "AWS S3 compliance", "security"],
+      ["docs.aws.example/security", "AWS S3 security", "security"],
+      ["aws.example/pricing", "AWS S3 pricing", "finance"],
+      ["aws.example/billing", "AWS S3 billing", "finance"],
+      ["aws.example/requests", "AWS S3 request costs", "finance"],
+      ["aws.example/calculator", "AWS S3 cost calculator", "finance"],
+      ["aws.example/storage", "AWS S3 storage price", "finance"],
+      ["docs.aws.example/api", "AWS S3 API reference", "other"]
+    ]
+  },
+  {
+    "query": "Cloudflare Workers pricing",
+    "publisher": "cloudflare.com",
+    "topics": {"default": ["pricing", "billing"]},
+    "candidates": [
+      ["deals.example/best", "Cloudflare Workers pricing affiliate deals", "other"],
+      ["blog.example/review", "Cloudflare Workers pricing sponsored review", "other"],
+      ["docs.example/api", "Cloudflare Workers API reference", "other"],
+      ["developers.cloudflare.example/plans", "Cloudflare Workers pricing plans", "relevant"],
+      ["cloudflare.example/billing", "Cloudflare Workers billing rates", "relevant"],
+      ["cloudflare.example/requests", "Cloudflare Workers pricing per request", "relevant"],
+      ["cloudflare.example/cpu", "Cloudflare Workers CPU pricing", "relevant"],
+      ["cloudflare.example/enterprise", "Cloudflare Workers enterprise pricing", "relevant"]
+    ]
+  },
+  {
+    "query": "Python release notes",
+    "publisher": "python.org",
+    "topics": {"default": ["release", "downloads", "whatsnew", "changelog"]},
+    "max_age_days": 90,
+    "candidates": [
+      ["docs.python.example/old", "Python release notes", "other", 91],
+      ["docs.python.example/legacy", "Python release notes", "other", 365],
+      ["blog.example/unknown", "Python release notes", "other"],
+      ["python.example/a", "Python release notes", "relevant", 90],
+      ["python.example/b", "Python release notes", "relevant", 30],
+      ["python.example/c", "Python release notes", "relevant", 10],
+      ["python.example/d", "Python release notes", "relevant", 5],
+      ["python.example/e", "Python release notes", "relevant", 1]
+    ]
+  }
+]

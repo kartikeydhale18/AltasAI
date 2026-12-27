@@ -22,6 +22,12 @@ CREATE TABLE IF NOT EXISTS pages (
     UNIQUE(canonical_url, content_hash)
 );
 
+CREATE TABLE IF NOT EXISTS page_aliases (
+    page_id INTEGER NOT NULL REFERENCES pages(id) ON DELETE CASCADE,
+    url TEXT NOT NULL,
+    PRIMARY KEY (page_id, url)
+);
+
 CREATE TABLE IF NOT EXISTS slices (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     page_id INTEGER NOT NULL,
@@ -45,6 +51,11 @@ CREATE INDEX IF NOT EXISTS idx_slices_page_id
 
 CREATE INDEX IF NOT EXISTS idx_slices_slice_id
     ON slices(slice_id);
+
+CREATE TABLE IF NOT EXISTS slice_embeddings (
+    digest TEXT PRIMARY KEY,
+    vector BLOB NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS warnings (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -70,12 +81,13 @@ def resolve_sqlite_path(database_url: str | None = None) -> Path:
 
 
 def create_connection(db_path: Path | None = None) -> sqlite3.Connection:
-    """Open a SQLite connection with foreign keys enabled."""
+    """Open a SQLite connection with foreign keys, WAL mode, and busy timeout."""
     target = db_path or resolve_sqlite_path()
     target.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(target)
+    conn = sqlite3.connect(target, timeout=30.0)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON;")
+    conn.execute("PRAGMA busy_timeout = 30000;")
     return conn
 
 
@@ -96,4 +108,7 @@ def get_db(db_path: Path | None = None) -> Iterator[sqlite3.Connection]:
 def init_db(db_path: Path | None = None) -> None:
     """Create database tables and indexes if they do not exist."""
     with get_db(db_path) as conn:
+        # WAL lets readers continue while a writer commits. Set it at startup
+        # rather than attempting a journal-mode change on every connection.
+        conn.execute("PRAGMA journal_mode = WAL")
         conn.executescript(SCHEMA_SQL)

@@ -1,7 +1,11 @@
-"""Deterministic word-based token estimate helper."""
+"""Deterministic estimates shared by slice splitting and API responses."""
+
+
+def word_units(text: str) -> int:
+    """Count ordinary words, charging long unbroken runs by UTF-8 size."""
+    return sum(1 if len(word) <= 16 else (len(word.encode("utf-8")) + 3) // 4
+               for word in text.split())
 
 
 def estimate_tokens(text: str) -> int:
-    """Return a non-negative approximate token count for slice text."""
-    words = len(text.split())
-    return max(0, int(round(words * 1.3))) if words else 0
+    return round(word_units(text) * 1.3)

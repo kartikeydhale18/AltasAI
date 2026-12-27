@@ -4,7 +4,11 @@ httpx
 beautifulsoup4
 lxml
 trafilatura
+pypdf
+fonttools
 rank-bm25
 pydantic-settings
 python-dotenv
 pytest
+tinycss2>=1.3,<2
+numpy

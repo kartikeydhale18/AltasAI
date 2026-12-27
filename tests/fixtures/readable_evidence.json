@@ -1,0 +1,8 @@
+[
+  {"query":"Orchid revenue 2022 2023","html":"<table><caption>Orchid USD millions</caption><tr><th>Metric</th><th>2022</th><th>2023</th></tr><tr><td>Revenue</td><td>420</td><td>510</td></tr></table>","facts":["420","510","USD millions"]},
+  {"query":"Willow rainfall","html":"<table><tr><td>Rainfall</td><td>28 mm</td></tr></table>","facts":["Rainfall","28 mm"]},
+  {"query":"East units 2024","html":"<table><thead><tr><th>Region</th><th colspan='2'>Year</th></tr><tr><th></th><th>2023</th><th>2024</th></tr></thead><tr><td>East</td><td>3</td><td>5</td></tr></table>","facts":["East","2023","2024","5"]},
+  {"query":"Maple population","html":"<p>This report discusses Maple population.</p><p>Maple population was 18400 in 2020.</p>","facts":["18400","2020"]},
+  {"query":"Birch costs","html":"<table><caption>USD thousands</caption><tr><th>Name</th><th>Value</th></tr><tr><td>Fuel</td><td>73</td></tr><tfoot><tr><td>Excludes tax</td></tr></tfoot></table>","facts":["73","USD thousands","Excludes tax"]},
+  {"query":"Café lunch","html":"<table><tr><td>Café | lunch</td><td>42 €</td></tr></table>","facts":["Café","lunch","42 €"]}
+]

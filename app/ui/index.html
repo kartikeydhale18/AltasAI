@@ -1,0 +1,799 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>agent-search/1 — Interactive Workbench</title>
+  <style>
+    :root {
+      --bg: #0f1012;
+      --surface: #17191d;
+      --surface-2: #1f2228;
+      --border: #2c313a;
+      --text: #eef0f4;
+      --muted: #98a1b2;
+      --accent: #f97316;
+      --accent-hover: #fb923c;
+      --accent-soft: rgba(249, 115, 22, 0.14);
+      --ok: #22c55e;
+      --warn: #f59e0b;
+      --err: #ef4444;
+      --info: #38bdf8;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+      --sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      font-size: 14px;
+      line-height: 1.45;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+    }
+
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 14px 20px;
+      border-bottom: 1px solid var(--border);
+      background: var(--surface);
+      flex-wrap: wrap;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .brand-dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: var(--accent);
+      box-shadow: 0 0 10px var(--accent);
+    }
+
+    h1 {
+      font-size: 16px;
+      font-weight: 650;
+      margin: 0;
+      letter-spacing: -0.01em;
+    }
+
+    .subtitle {
+      font-family: var(--mono);
+      font-size: 12px;
+      color: var(--muted);
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      padding: 2px 8px;
+      border-radius: 999px;
+    }
+
+    .header-links {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      font-size: 12px;
+    }
+
+    .header-links a {
+      color: var(--muted);
+      text-decoration: none;
+      border: 1px solid var(--border);
+      padding: 5px 10px;
+      border-radius: 6px;
+    }
+
+    .header-links a:hover {
+      color: var(--text);
+      border-color: var(--accent);
+    }
+
+    .controls {
+      padding: 14px 20px;
+      border-bottom: 1px solid var(--border);
+      background: var(--surface);
+      display: grid;
+      grid-template-columns: minmax(220px, 2.2fr) minmax(130px, 0.8fr) 120px minmax(180px, 1.4fr) auto;
+      gap: 10px;
+      align-items: end;
+    }
+
+    @media (max-width: 1024px) {
+      .controls {
+        grid-template-columns: 1fr 1fr;
+      }
+      .controls .full {
+        grid-column: 1 / -1;
+      }
+    }
+
+    label {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      font-size: 11px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--muted);
+    }
+
+    input, select {
+      width: 100%;
+      background: var(--bg);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 8px 10px;
+      font-family: var(--sans);
+      font-size: 13px;
+      outline: none;
+    }
+
+    input:focus, select:focus {
+      border-color: var(--accent);
+    }
+
+    button {
+      background: var(--accent);
+      color: #111;
+      border: none;
+      border-radius: 6px;
+      padding: 9px 16px;
+      font-weight: 650;
+      font-size: 13px;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background 0.12s ease;
+    }
+
+    button:hover:not(:disabled) { background: var(--accent-hover); }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+
+    button.secondary {
+      background: var(--surface-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      padding: 5px 10px;
+      font-size: 12px;
+      font-weight: 500;
+    }
+
+    button.secondary:hover:not(:disabled) {
+      border-color: var(--accent);
+      background: var(--surface-2);
+    }
+
+    .grid {
+      flex: 1;
+      display: grid;
+      grid-template-columns: 1.05fr 1fr 1.25fr;
+      gap: 14px;
+      padding: 14px 20px 20px;
+      min-height: 0;
+    }
+
+    @media (max-width: 1180px) {
+      .grid { grid-template-columns: 1fr; }
+    }
+
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      display: flex;
+      flex-direction: column;
+      min-height: 500px;
+      max-height: calc(100vh - 190px);
+      overflow: hidden;
+    }
+
+    @media (max-width: 1180px) {
+      .panel { max-height: 560px; min-height: 280px; }
+    }
+
+    .panel-header {
+      padding: 12px 14px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .panel-title {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-weight: 650;
+      font-size: 13px;
+    }
+
+    .step {
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--accent);
+      background: var(--accent-soft);
+      padding: 2px 7px;
+      border-radius: 4px;
+    }
+
+    .meta {
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--muted);
+    }
+
+    .panel-subbar {
+      padding: 10px 14px;
+      border-bottom: 1px solid var(--border);
+      background: var(--surface-2);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .row {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+    }
+
+    .row input { flex: 1; padding: 6px 9px; font-size: 12px; }
+
+    .panel-body {
+      flex: 1;
+      overflow-y: auto;
+      padding: 12px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .empty {
+      color: var(--muted);
+      font-size: 13px;
+      padding: 18px 8px;
+      text-align: center;
+    }
+
+    .card {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      transition: border-color 0.12s ease;
+    }
+
+    .card.selectable { cursor: pointer; }
+    .card.selectable:hover { border-color: #4b5563; }
+    .card.active {
+      border-color: var(--accent);
+      box-shadow: inset 3px 0 0 var(--accent);
+    }
+
+    .card-title {
+      font-weight: 600;
+      font-size: 13px;
+      color: var(--text);
+      word-break: break-word;
+    }
+
+    .card-url {
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--info);
+      text-decoration: none;
+      word-break: break-all;
+    }
+
+    .card-url:hover { text-decoration: underline; }
+
+    .card-why {
+      font-size: 12px;
+      color: var(--muted);
+    }
+
+    .badges {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      align-items: center;
+    }
+
+    .badge {
+      font-family: var(--mono);
+      font-size: 11px;
+      padding: 2px 6px;
+      border-radius: 4px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      color: var(--muted);
+    }
+
+    .badge.ok { color: #86efac; border-color: rgba(34, 197, 94, 0.4); background: rgba(34, 197, 94, 0.1); }
+    .badge.warn { color: #fcd34d; border-color: rgba(245, 158, 11, 0.4); background: rgba(245, 158, 11, 0.1); }
+    .badge.err { color: #fca5a5; border-color: rgba(239, 68, 68, 0.4); background: rgba(239, 68, 68, 0.1); }
+    .badge.kind-table { color: #7dd3fc; border-color: rgba(56, 189, 248, 0.4); background: rgba(56, 189, 248, 0.1); }
+    .badge.kind-chart { color: #fdba74; border-color: rgba(249, 115, 22, 0.4); background: rgba(249, 115, 22, 0.1); }
+    .badge.kind-section { color: #d1d5db; }
+
+    .card-footer {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      margin-top: 2px;
+    }
+
+    .slice-id {
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--muted);
+      word-break: break-all;
+    }
+
+    .warning-box {
+      background: rgba(245, 158, 11, 0.1);
+      border: 1px solid rgba(245, 158, 11, 0.4);
+      color: #fde68a;
+      border-radius: 6px;
+      padding: 7px 10px;
+      font-size: 12px;
+    }
+
+    .error-box {
+      background: rgba(239, 68, 68, 0.1);
+      border: 1px solid rgba(239, 68, 68, 0.4);
+      color: #fecaca;
+      border-radius: 6px;
+      padding: 9px 11px;
+      font-size: 12px;
+      font-family: var(--mono);
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+
+    pre.content {
+      margin: 0;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px;
+      font-family: var(--mono);
+      font-size: 12px;
+      line-height: 1.5;
+      white-space: pre-wrap;
+      word-break: break-word;
+      color: var(--text);
+      overflow-x: auto;
+    }
+
+    details.raw {
+      border-top: 1px solid var(--border);
+      background: var(--bg);
+      font-size: 12px;
+    }
+
+    details.raw summary {
+      padding: 8px 14px;
+      cursor: pointer;
+      color: var(--muted);
+      font-family: var(--mono);
+      font-size: 11px;
+      user-select: none;
+    }
+
+    details.raw pre {
+      margin: 0;
+      padding: 10px 14px;
+      max-height: 200px;
+      overflow: auto;
+      font-family: var(--mono);
+      font-size: 11px;
+      color: #cbd5e1;
+      border-top: 1px solid var(--border);
+    }
+
+    .stats-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <span class="brand-dot"></span>
+      <h1>Agent-Oriented Web Retrieval</h1>
+      <span class="subtitle">agent-search/1</span>
+    </div>
+    <div class="header-links">
+      <a href="/docs" target="_blank" rel="noopener">OpenAPI Docs</a>
+    </div>
+  </header>
+
+  <form class="controls" id="findForm">
+    <label class="full">
+      Prompt / Search Query
+      <input id="queryInput" type="text" placeholder="e.g. Cloudflare Workers pricing" value="Cloudflare Workers pricing" required />
+    </label>
+    <label>
+      Role
+      <select id="roleSelect">
+        <option value="">(none)</option>
+        <option value="finance">finance</option>
+        <option value="security">security</option>
+        <option value="engineering">engineering</option>
+        <option value="sales">sales</option>
+      </select>
+    </label>
+    <label>
+      Max Age (days)
+      <input id="maxAgeInput" type="number" min="1" placeholder="e.g. 365" />
+    </label>
+    <label class="full">
+      Optional source.search_url
+      <input id="searchUrlInput" type="url" placeholder="https://example.test/search?q=..." />
+    </label>
+    <button id="findBtn" type="submit">1. Run /find</button>
+  </form>
+
+  <main class="grid">
+    <!-- Column 1: /find -->
+    <section class="panel">
+      <div class="panel-header">
+        <div class="panel-title"><span class="step">POST /find</span> Ranked Sources</div>
+        <div class="meta" id="findMeta">—</div>
+      </div>
+      <div class="panel-body" id="findBody">
+        <div class="empty">Enter a prompt above and click <strong>Run /find</strong> (or paste any public URL directly in the /inspect panel).</div>
+      </div>
+      <details class="raw">
+        <summary>Raw JSON (/find)</summary>
+        <pre id="findRaw">No request yet.</pre>
+      </details>
+    </section>
+
+    <!-- Column 2: /inspect -->
+    <section class="panel">
+      <div class="panel-header">
+        <div class="panel-title"><span class="step">POST /inspect</span> Page Slices</div>
+        <div class="meta" id="inspectMeta">—</div>
+      </div>
+      <div class="panel-subbar">
+        <div class="row">
+          <input id="inspectUrlInput" type="url" placeholder="https://developers.cloudflare.com/workers/platform/pricing/" />
+          <button id="inspectBtn" type="button">2. Inspect</button>
+        </div>
+        <div class="row">
+          <input id="inspectQueryInput" type="text" placeholder="Slice ranking query (defaults to prompt above)" />
+        </div>
+        <div class="stats-bar" id="inspectStats"></div>
+      </div>
+      <div class="panel-body" id="inspectBody">
+        <div class="empty">Click <strong>Inspect</strong> on any /find result, or enter a public HTTPS URL above.</div>
+      </div>
+      <details class="raw">
+        <summary>Raw JSON (/inspect)</summary>
+        <pre id="inspectRaw">No request yet.</pre>
+      </details>
+    </section>
+
+    <!-- Column 3: /open -->
+    <section class="panel">
+      <div class="panel-header">
+        <div class="panel-title"><span class="step">POST /open</span> Exact Slice Content</div>
+        <div class="row">
+          <span class="meta" id="openMeta">—</span>
+          <button id="copyBtn" class="secondary" type="button" disabled>Copy</button>
+        </div>
+      </div>
+      <div class="panel-subbar" id="openMetaBar" style="display:none;">
+        <div class="badges" id="openBadges"></div>
+        <div class="slice-id" id="openSliceId"></div>
+      </div>
+      <div class="panel-body" id="openBody">
+        <div class="empty">Select any slice in the outline to fetch its exact stored content from SQLite via <code>/open</code>.</div>
+      </div>
+      <details class="raw">
+        <summary>Raw JSON (/open)</summary>
+        <pre id="openRaw">No request yet.</pre>
+      </details>
+    </section>
+  </main>
+
+  <script>
+    const CONTRACT = "agent-search/1";
+    const encoder = new TextEncoder();
+
+    const $ = (id) => document.getElementById(id);
+
+    let lastInspectedUrl = "";
+    let activeSliceId = "";
+    let lastOpenContent = "";
+
+    function el(tag, className, text) {
+      const node = document.createElement(tag);
+      if (className) node.className = className;
+      if (text !== undefined && text !== null) node.textContent = String(text);
+      return node;
+    }
+
+    function fmtBytes(n) {
+      if (n < 1024) return `${n} B`;
+      return `${(n / 1024).toFixed(1)} KiB`;
+    }
+
+    function setRaw(id, req, status, res) {
+      $(id).textContent = JSON.stringify({ request: req, status, response: res }, null, 2);
+    }
+
+    function showError(container, status, data) {
+      container.replaceChildren();
+      const msg = data && data.error
+        ? `HTTP ${status} [${data.error.code}]: ${data.error.message}`
+        : `HTTP ${status}: ${typeof data === "string" ? data : JSON.stringify(data)}`;
+      container.appendChild(el("div", "error-box", msg));
+    }
+
+    function renderWarnings(container, warnings) {
+      if (!Array.isArray(warnings) || warnings.length === 0) return;
+      for (const w of warnings) {
+        container.appendChild(el("div", "warning-box", `[${w.code}] ${w.detail}`));
+      }
+    }
+
+    async function postJson(path, payload) {
+      const start = performance.now();
+      const resp = await fetch(path, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const text = await resp.text();
+      const ms = performance.now() - start;
+      const bytes = encoder.encode(text).length;
+      let data;
+      try {
+        data = JSON.parse(text);
+      } catch {
+        data = text;
+      }
+      return { ok: resp.ok, status: resp.status, data, ms, bytes };
+    }
+
+    async function runFind(event) {
+      if (event) event.preventDefault();
+      const query = $("queryInput").value.trim();
+      if (!query) return;
+
+      const role = $("roleSelect").value || null;
+      const maxAgeRaw = $("maxAgeInput").value.trim();
+      const freshness = maxAgeRaw ? { max_age_days: parseInt(maxAgeRaw, 10) } : null;
+      const searchUrl = $("searchUrlInput").value.trim();
+
+      const payload = { contract: CONTRACT, query, role, freshness };
+      if (searchUrl) payload.source = { search_url: searchUrl };
+
+      $("findBtn").disabled = true;
+      $("findMeta").textContent = "loading…";
+      const body = $("findBody");
+      body.replaceChildren(el("div", "empty", "Searching…"));
+
+      try {
+        const res = await postJson("/find", payload);
+        setRaw("findRaw", payload, res.status, res.data);
+        $("findMeta").textContent = `${res.ms.toFixed(0)} ms · ${fmtBytes(res.bytes)}`;
+
+        if (!res.ok) {
+          showError(body, res.status, res.data);
+          return;
+        }
+
+        const results = res.data.results || [];
+        body.replaceChildren();
+        if (results.length === 0) {
+          body.appendChild(el("div", "empty", "No results returned (valid empty response)."));
+          return;
+        }
+
+        for (const [idx, item] of results.entries()) {
+          const card = el("div", "card");
+          card.appendChild(el("div", "card-title", `${idx + 1}. ${item.title || "(untitled)"}`));
+
+          const link = el("a", "card-url", item.url);
+          link.href = item.url;
+          link.target = "_blank";
+          link.rel = "noopener noreferrer";
+          card.appendChild(link);
+
+          if (item.why) card.appendChild(el("div", "card-why", item.why));
+
+          const footer = el("div", "card-footer");
+          const badges = el("div", "badges");
+          badges.appendChild(el("span", item.date ? "badge ok" : "badge", item.date ? `date: ${item.date}` : "date: null"));
+          const trustClass = item.trust >= 0.75 ? "badge ok" : item.trust >= 0.45 ? "badge warn" : "badge err";
+          badges.appendChild(el("span", trustClass, `trust: ${Number(item.trust).toFixed(2)}`));
+          footer.appendChild(badges);
+
+          const btn = el("button", "secondary", "Inspect →");
+          btn.type = "button";
+          btn.addEventListener("click", () => {
+            $("inspectUrlInput").value = item.url;
+            $("inspectQueryInput").value = query;
+            runInspect(item.url, query);
+          });
+          footer.appendChild(btn);
+
+          card.appendChild(footer);
+          body.appendChild(card);
+        }
+      } catch (err) {
+        $("findMeta").textContent = "error";
+        showError(body, 0, String(err));
+      } finally {
+        $("findBtn").disabled = false;
+      }
+    }
+
+    async function runInspect(urlOverride, queryOverride) {
+      const url = (urlOverride || $("inspectUrlInput").value).trim();
+      const query = (queryOverride || $("inspectQueryInput").value || $("queryInput").value).trim();
+      if (!url || !query) return;
+
+      lastInspectedUrl = url;
+      activeSliceId = "";
+      $("inspectBtn").disabled = true;
+      $("inspectMeta").textContent = "loading…";
+      $("inspectStats").replaceChildren();
+
+      const payload = { contract: CONTRACT, url, query };
+      const body = $("inspectBody");
+      body.replaceChildren(el("div", "empty", "Fetching and slicing page…"));
+
+      try {
+        const res = await postJson("/inspect", payload);
+        setRaw("inspectRaw", payload, res.status, res.data);
+        $("inspectMeta").textContent = `${res.ms.toFixed(0)} ms · ${fmtBytes(res.bytes)}`;
+
+        if (!res.ok) {
+          showError(body, res.status, res.data);
+          return;
+        }
+
+        const outline = res.data.outline || [];
+        const warnings = res.data.warnings || [];
+        const totalTokens = outline.reduce((sum, s) => sum + (s.tokens || 0), 0);
+
+        const stats = $("inspectStats");
+        stats.appendChild(el("span", "badge", `${outline.length} slices`));
+        stats.appendChild(el("span", "badge", `~${totalTokens} tokens total`));
+        stats.appendChild(el("span", warnings.length ? "badge warn" : "badge ok", `${warnings.length} warnings`));
+
+        body.replaceChildren();
+        renderWarnings(body, warnings);
+
+        if (outline.length === 0) {
+          body.appendChild(el("div", "empty", "No slices extracted from this page."));
+          return;
+        }
+
+        for (const slice of outline) {
+          const card = el("div", "card selectable");
+          card.dataset.sliceId = slice.slice_id;
+          card.appendChild(el("div", "card-title", slice.title || "(untitled slice)"));
+
+          const footer = el("div", "card-footer");
+          const badges = el("div", "badges");
+          badges.appendChild(el("span", `badge kind-${slice.kind}`, slice.kind));
+          badges.appendChild(el("span", "badge", `~${slice.tokens} tok`));
+          footer.appendChild(badges);
+
+          const openBtn = el("button", "secondary", "Open →");
+          openBtn.type = "button";
+          openBtn.addEventListener("click", (e) => {
+            e.stopPropagation();
+            runOpen(url, slice.slice_id);
+          });
+          footer.appendChild(openBtn);
+          card.appendChild(footer);
+          card.appendChild(el("div", "slice-id", slice.slice_id));
+
+          card.addEventListener("click", () => runOpen(url, slice.slice_id));
+          body.appendChild(card);
+        }
+      } catch (err) {
+        $("inspectMeta").textContent = "error";
+        showError(body, 0, String(err));
+      } finally {
+        $("inspectBtn").disabled = false;
+      }
+    }
+
+    async function runOpen(url, sliceId) {
+      activeSliceId = sliceId;
+      for (const card of $("inspectBody").querySelectorAll(".card.selectable")) {
+        card.classList.toggle("active", card.dataset.sliceId === sliceId);
+      }
+
+      const payload = { contract: CONTRACT, url, slice_id: sliceId };
+      $("openMeta").textContent = "loading…";
+      $("copyBtn").disabled = true;
+      lastOpenContent = "";
+      $("openMetaBar").style.display = "none";
+
+      const body = $("openBody");
+      body.replaceChildren(el("div", "empty", "Loading slice from SQLite…"));
+
+      try {
+        const res = await postJson("/open", payload);
+        setRaw("openRaw", payload, res.status, res.data);
+        $("openMeta").textContent = `${res.ms.toFixed(0)} ms · ${fmtBytes(res.bytes)}`;
+
+        if (!res.ok) {
+          showError(body, res.status, res.data);
+          return;
+        }
+
+        const data = res.data;
+        lastOpenContent = data.content || "";
+        $("copyBtn").disabled = !lastOpenContent;
+
+        const badges = $("openBadges");
+        badges.replaceChildren();
+        badges.appendChild(el("span", `badge kind-${data.kind}`, data.kind));
+        badges.appendChild(el("span", data.date ? "badge ok" : "badge", data.date ? `date: ${data.date}` : "date: null"));
+        const warnings = data.warnings || [];
+        badges.appendChild(el("span", warnings.length ? "badge warn" : "badge ok", `${warnings.length} warnings`));
+        $("openSliceId").textContent = `slice_id: ${data.slice_id}`;
+        $("openMetaBar").style.display = "flex";
+
+        body.replaceChildren();
+        renderWarnings(body, warnings);
+        body.appendChild(el("pre", "content", lastOpenContent));
+      } catch (err) {
+        $("openMeta").textContent = "error";
+        showError(body, 0, String(err));
+      }
+    }
+
+    $("findForm").addEventListener("submit", runFind);
+    $("inspectBtn").addEventListener("click", () => runInspect());
+    $("inspectUrlInput").addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        runInspect();
+      }
+    });
+    $("inspectQueryInput").addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        runInspect();
+      }
+    });
+    $("copyBtn").addEventListener("click", async () => {
+      if (!lastOpenContent) return;
+      await navigator.clipboard.writeText(lastOpenContent);
+      const old = $("copyBtn").textContent;
+      $("copyBtn").textContent = "Copied!";
+      setTimeout(() => { $("copyBtn").textContent = old; }, 1200);
+    });
+  </script>
+</body>
+</html>
