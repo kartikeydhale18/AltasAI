@@ -133,7 +133,21 @@ It does not estimate the official score.
 ### Search availability
 
 When Tavily returns a plan-limit response (HTTP 432 or 433), FLAME can use
-public Wikipedia search for up to five minutes before trying Tavily again.
+public Wikipedia search for five minutes or longer if the provider requests it.
+For short reference queries containing attributes such as birth date, population
+or capital city, FLAME also reserves 35% of the request deadline for fallback
+on network failures or HTTP 502/503/504 without a backoff header. Tavily
+authentication failures and HTTP 429 retain their existing error behavior.
+
+Wikipedia requests are serialized per application with a configurable minimum
+interval between starts (`WIKIPEDIA_MIN_INTERVAL_SECONDS=4.5`). This reflects
+the observed burst failures in the reference benchmark. It is not a provider
+guarantee. A transient connection failure, timeout or gateway error permits
+one retry within the original deadline. HTTP 429 and server errors with a
+Retry-After header trigger a shared Wikipedia cooldown instead. Queuing and
+retries count against the request timeout. Multiple workers have separate
+cooldowns and queues.
+
 This fallback is limited to Wikipedia articles and may miss primary sources.
 Set `WIKIPEDIA_FALLBACK_ENABLED=false` to disable it. Supplied search URLs
 continue to use the supplied provider.

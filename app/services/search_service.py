@@ -10,11 +10,11 @@ import httpx
 from app.api.error_handlers import AppError
 from app.config import get_settings
 from app.providers.search.adaptive import strong_candidate
-from app.providers.search.cooldown import ProviderCooldown
+from app.providers.search.cooldown import ProviderCooldown, retry_seconds
 from app.providers.search.cpp import reference_topic, vector_topics
 from app.providers.search.supplied_url import SuppliedSearchURLProvider
 from app.providers.search.tavily import TavilySearchProvider
-from app.providers.search.wikipedia import WikipediaSearchProvider, reference_query
+from app.providers.search.wikipedia import WikipediaSearchProvider, is_reference_query, reference_query
 from app.schemas.common import MAX_FIND_RESPONSE_BYTES
 from app.schemas.find import FindResponse, FindResult, FreshnessFilter, SearchSource
 from app.services.search_discovery import discovery_score
@@ -27,19 +27,57 @@ class SearchService:
     def __init__(self):
         self.cooldown = ProviderCooldown()
         self.quota_until = 0.0
+        self.wiki_cooldown = ProviderCooldown()
+        self.wiki_next = 0.0
+        self.wiki_lock = asyncio.Lock()
+
+    async def _wiki_search(self, query, role, cfg):
+        provider = WikipediaSearchProvider(min(4, cfg.http_timeout_seconds), cfg.user_agent)
+        # Serialize starts per app. Recheck backoff after waiting behind another request.
+        for attempt in range(2):
+            async with self.wiki_lock:
+                self.wiki_cooldown.check()
+                delay = self.wiki_next - monotonic()
+                if delay > 0:
+                    await asyncio.sleep(delay)
+                self.wiki_next = monotonic() + cfg.wikipedia_min_interval_seconds
+                try:
+                    return await provider.search(query, role)
+                except httpx.HTTPStatusError as exc:
+                    status = exc.response.status_code
+                    header = exc.response.headers.get("Retry-After")
+                    if status == 429 or (status >= 500 and header is not None):
+                        self.wiki_cooldown.check(retry_seconds(header))
+                    if attempt or status not in (502, 503, 504):
+                        raise
+                except (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError):
+                    if attempt:
+                        raise
+            await asyncio.sleep(0.25)
 
     async def _search_with_fallback(self, provider, query, role, cfg):
-        if cfg.wikipedia_fallback_enabled and monotonic() < self.quota_until:
-            return await WikipediaSearchProvider(min(4, cfg.http_timeout_seconds), cfg.user_agent).search(query, role)
-        try:
+        if not cfg.wikipedia_fallback_enabled:
             return await provider.search(query, role)
-        except httpx.HTTPStatusError as exc:
-            if not cfg.wikipedia_fallback_enabled or exc.response.status_code not in (432, 433):
-                raise
-            # Avoid repeated calls against an exhausted plan. Supplied URLs
-            # never use this fallback.
-            self.quota_until = monotonic() + 300
-            return await WikipediaSearchProvider(min(4, cfg.http_timeout_seconds), cfg.user_agent).search(query, role)
+        # Reserve time for public reference lookups only. Arbitrary technical
+        # searches should not silently switch sources on a transient outage.
+        reference = is_reference_query(query)
+        if monotonic() >= self.quota_until:
+            try:
+                if reference:
+                    async with asyncio.timeout(cfg.http_timeout_seconds * 0.65):
+                        return await provider.search(query, role)
+                return await provider.search(query, role)
+            except httpx.HTTPStatusError as exc:
+                status = exc.response.status_code
+                header = exc.response.headers.get("Retry-After")
+                if status in (432, 433):
+                    self.quota_until = max(self.quota_until, monotonic() + max(300, retry_seconds(header)))
+                elif not reference or status not in (502, 503, 504) or header is not None:
+                    raise
+            except (TimeoutError, httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError):
+                if not reference:
+                    raise
+        return await self._wiki_search(query, role, cfg)
 
     async def find_sources(
         self,

@@ -30,6 +30,7 @@ class Settings(BaseSettings):
     cache_enabled: bool = True
     find_adaptive_search: bool = False
     wikipedia_fallback_enabled: bool = True
+    wikipedia_min_interval_seconds: float = Field(default=4.5, ge=0)
     find_cache_capacity: int = Field(default=256, ge=1, le=4096)
 
     ranking_mode: Literal["bm25", "hybrid", "adaptive"] = "bm25"
