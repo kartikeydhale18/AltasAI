@@ -148,3 +148,27 @@ vectors are transient. Weighted reciprocal rank fusion combines Inspect V2
 (1.35) with semantic similarity (0.85) on the first 16 candidates before budgeting. A leading table or title containing the full query retains first place.
 Embedding failures preserve the V2 order. Restart after fixing a model load
 failure. The default `RANKING_MODE=bm25` skips the model entirely.
+
+### Adaptive inspection
+
+Set `RANKING_MODE=adaptive` and restart FLAME. Single slices, empty queries,
+unique exact titles and unique matches covering all meaningful query terms
+(including years) keep the Inspect V2 order. Other queries use hybrid ranking.
+The decision is a lexical heuristic, not a calibrated confidence score.
+
+The base installation works without FastEmbed. To keep model dependencies
+separate, create a dedicated environment and install the combined requirements
+in one operation:
+
+```sh
+python -m venv .venv-hybrid
+.venv-hybrid/bin/python -m pip install -r requirements-hybrid.txt
+.venv-hybrid/bin/python -m pip check
+```
+
+Use that environment to start FLAME. Without FastEmbed or a working model,
+semantic requests fall back to Inspect V2. To compare modes with a cached
+model, run `python -m scripts.benchmark_inspect` from the project root.
+It writes per-case results to `benchmark_inspect_<mode>.json`. Times exclude
+network access and model startup. The synthetic cases reuse two documents
+in both section orders and are intended for regression checks.

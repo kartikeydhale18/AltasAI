@@ -32,7 +32,7 @@ class Settings(BaseSettings):
     wikipedia_fallback_enabled: bool = True
     find_cache_capacity: int = Field(default=256, ge=1, le=4096)
 
-    ranking_mode: Literal["bm25", "hybrid"] = "bm25"
+    ranking_mode: Literal["bm25", "hybrid", "adaptive"] = "bm25"
     max_find_results: int = Field(default=10, ge=1, le=10)
     max_inspect_slices: int = Field(default=200, ge=1, le=200)
 

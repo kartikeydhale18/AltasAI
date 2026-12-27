@@ -14,6 +14,7 @@ from app.schemas.inspect import InspectResponse, SliceOutline
 from app.services.extraction_service import ExtractionService
 from app.services.fetch_service import FetchService, FetchedPage
 from app.services.hybrid import rerank
+from app.services.ranking_service import needs_semantic_ranking
 from app.services.ranking_service import RankingService, outline_title as _outline_title, tokens
 from app.services.slicing_service import SlicingService
 from app.services.table_evidence import comparison_tables
@@ -74,7 +75,8 @@ class InspectionService:
         doc.raw_tables.extend(comparison_tables(doc.raw_tables, query))
         records = self.slicer.build_slices(0, digest, doc)
         ranked = self._rank_records(records, query)
-        if get_settings().ranking_mode == "hybrid" and len(ranked) > 1:
+        if (needs_semantic_ranking(get_settings().ranking_mode, query, ranked)
+                and hasattr(self.slices, "db_path")):
             ranked = rerank(query, ranked, self.slices.db_path)
         warnings = [WarningOut(code=code, detail=detail[:300]) for code, detail in doc.warnings]
         response = _plan(ranked, query, warnings)

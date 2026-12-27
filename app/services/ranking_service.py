@@ -158,3 +158,26 @@ class RankingService:
                     score += 0.3 * support * len(header & years) / len(years)
             ranked.append((score, item))
         return [item for _, item in sorted(ranked, key=lambda pair: (-pair[0], pair[1].ordinal))]
+
+
+def needs_semantic_ranking(mode: str, query: str, ranked: Sequence[SliceRecord]) -> bool:
+    """Skip inference on unambiguous lexical hits without loading FastEmbed."""
+    if len(ranked) < 2 or mode == "bm25":
+        return False
+    if mode == "hybrid":
+        return True
+    terms = tokens(query)
+    wanted = set(terms) - _STOP
+    if not wanted:
+        return False
+    first = ranked[0]
+    title = tokens(first.title)
+    if terms == title and not any(tokens(s.title) == title for s in ranked[1:]):
+        return False
+    # Require every meaningful term (including years) and a unique matching slice.
+    def covers(item):
+        return wanted.issubset(tokens(item.title + " " + item.content))
+
+    if not covers(first):
+        return True
+    return any(covers(item) for item in ranked[1:])
