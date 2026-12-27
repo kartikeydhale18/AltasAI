@@ -160,6 +160,8 @@ class RankingService:
                 score += 0.65
             if getattr(item, "kind", None) == "section":
                 score += 0.18 * factual_prose(item.content, subject, years)
+                if item.structural_path and item.structural_path.startswith("passages:"):
+                    score += 0.45
                 if re.search(r"\b(?:this report discusses|this guide covers|see (?:the )?table of contents)\b",
                              item.content, re.I):
                     score -= 0.2

@@ -21,6 +21,7 @@ from app.services.ranking_service import needs_semantic_ranking
 from app.services.ranking_service import RankingService, outline_title as _outline_title, tokens
 from app.services.slicing_service import SlicingService
 from app.services.table_evidence import comparison_tables, align_periods
+from app.services.section_evidence import section_views
 from app.utils.url_utils import canonicalize_url
 
 EXTRACTOR_VERSION = "flame-inspect-v2.4"
@@ -82,6 +83,7 @@ class InspectionService:
         for table in doc.raw_tables:
             table["content"] = align_periods(table["content"])
         doc.raw_tables.extend(comparison_tables(doc.raw_tables, query))
+        doc.raw_sections.extend(section_views(doc.raw_sections, query))
         records = self.slicer.build_slices(0, digest, doc)
         ranked = self._rank_records(records, query)
         record(extract_rank_ms=round(1000*(perf_counter()-start)), candidate_slices=len(records),
