@@ -61,6 +61,20 @@ def readable_table(content: str) -> bool:
     return False
 
 
+def requested_table_rows(content: str, query: str) -> int:
+    """Count distinct requested row labels with numeric values."""
+    phrase = " " + " ".join(tokens(query)) + " "
+    matched = set()
+    for line in content.splitlines():
+        cells = [c.strip() for c in re.split(r"(?<!\\)\|", line) if c.strip()]
+        if len(cells) < 2 or not any(re.search(r"\d", c) for c in cells[1:]):
+            continue
+        label = " ".join(tokens(cells[0]))
+        if len(label.split()) >= 2 and f" {label} " in phrase:
+            matched.add(label)
+    return len(matched)
+
+
 def factual_prose(content: str, subject: set[str], years: set[str]) -> float:
     """Reward a relevant statement with a non-year numeric value."""
     best = 0.0
@@ -153,6 +167,27 @@ class RankingService:
             if getattr(item, "kind", None) == "table":
                 support = _table_support(item.content, subject)
                 score += support
+                row_count = requested_table_rows(item.content, query)
+                if row_count >= 2:
+                    score += 2.0 + min(row_count, 5) * 0.3
+                # A combined financial metric may use a longer label than the
+                # query. Require multiple numeric rows and the requested years.
+                header = set(tokens("\n".join(item.content.splitlines()[:5])))
+                matching_rows = 0
+                for line in item.content.splitlines():
+                    if "|" in line:
+                        cells = [c.strip() for c in line.split("|") if c.strip()]
+                    else:
+                        cells = [c.strip() for c in line.split(":", 1)]
+                    if len(cells) < 2 or not re.search(r"\d", " ".join(cells[1:])):
+                        continue
+                    label = set(tokens(cells[0])) - _STOP
+                    if len(label & subject) >= 2 and len(label & subject) / len(label) >= 0.5:
+                        matching_rows += 1
+                if matching_rows >= 2 and years and years <= header:
+                    score += 3.0
+                if "(selected rows)" in item.title and support:
+                    score += 0.8
                 if support and any(re.fullmatch(r"(?:19|20)\d{2}", w)
                                    for w in tokens(item.content.split("\n", 1)[0])):
                     for line in item.content.splitlines():
