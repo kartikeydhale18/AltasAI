@@ -2,6 +2,7 @@
 import html
 import json
 import re
+import unicodedata
 from urllib.parse import quote
 
 import httpx
@@ -20,8 +21,44 @@ def is_reference_query(query: str) -> bool:
     return len(query) <= 250 and bool(_ATTRIBUTE.search(query))
 
 
+_SUBJECT_PATTERNS = (
+    r"who (?:wrote|authored|created|designed|developed) (.+)",
+    r"when did (.+?) (?:first )?open",
+    r"(?:what is |what's )?(?:the )?(?:atomic number|capital city|capital|author) of (.+)",
+    r"(.+? programming language) (?:creator|designer|developer)",
+    r"(.+?) (?:atomic number|opening date)",
+)
+
+
+def title_key(title: str) -> str:
+    """Ignore title punctuation while distinguishing C, C++ and C#."""
+    text = unicodedata.normalize("NFKC", title).casefold().replace("_", " ")
+    return " ".join(re.findall(r"[\w+#]+", text))
+
+
+def title_bonus(subject: str, title: str) -> float:
+    key = title_key(subject)
+    if not key:
+        return 0.0
+    candidate = title_key(title)
+    if key == candidate:
+        return 0.75
+    # A work may have a qualified title such as 'Dune (novel)'.
+    if candidate == key + " novel":
+        return 0.45
+    return 0.0
+
+
 def reference_query(query: str) -> str:
-    """Use an explicit subject before a trailing attribute for title discovery."""
+    """Extract the subject of a reference question for Wikipedia title discovery."""
+    text = query.strip().rstrip("?").strip()
+    if len(text) <= 250:
+        for pattern in _SUBJECT_PATTERNS:
+            found = re.fullmatch(pattern, text, re.I)
+            if found:
+                subject = found[1].strip(" “”\"")
+                if subject:
+                    return subject
     match = _ATTRIBUTE.search(query)
     if match:
         if match.group().casefold() == "population":
@@ -61,4 +98,4 @@ class WikipediaSearchProvider:
             results.append(RawSearchResult(
                 url="https://en.wikipedia.org/wiki/" + quote(title.replace(" ", "_"), safe="():_-"), title=title,
                 snippet=snippet, source_name="Wikipedia"))
-        return sorted(results, key=lambda row: row.title.casefold() != subject.casefold())
+        return sorted(results, key=lambda row: -title_bonus(subject, row.title))

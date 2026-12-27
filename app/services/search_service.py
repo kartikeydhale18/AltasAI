@@ -14,7 +14,7 @@ from app.providers.search.cooldown import ProviderCooldown, retry_seconds
 from app.providers.search.cpp import reference_topic, vector_topics
 from app.providers.search.supplied_url import SuppliedSearchURLProvider
 from app.providers.search.tavily import TavilySearchProvider
-from app.providers.search.wikipedia import WikipediaSearchProvider, is_reference_query, reference_query
+from app.providers.search.wikipedia import WikipediaSearchProvider, is_reference_query, reference_query, title_bonus
 from app.schemas.common import MAX_FIND_RESPONSE_BYTES
 from app.schemas.find import FindResponse, FindResult, FreshnessFilter, SearchSource
 from app.services.search_discovery import discovery_score
@@ -117,6 +117,7 @@ class SearchService:
         role_terms = set(role_keywords(role)) or words(role or "")
         today = datetime.now(timezone.utc).date()
         best = {}
+        subject_title = reference_query(query)
         for position, row in enumerate(rows, 1):
             item = candidate(row, terms, role_terms, today,
                              freshness.max_age_days if freshness else None, related=related)
@@ -126,8 +127,7 @@ class SearchService:
                     score += 0.3 / position
                     # Prefer the article about the requested subject over
                     # articles that merely mention the same words.
-                    if words(row.title) == words(reference_query(query)):
-                        score += 0.75
+                    score += title_bonus(subject_title, row.title)
                 if source is None and row.raw_score is not None:
                     score += discovery_score(query, row, result, row.batch_rank or position)
                 score += constraints.adjust(result, row.snippet, terms)
