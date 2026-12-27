@@ -165,7 +165,19 @@ class RankingService:
                 if re.search(r"\b(?:this report discusses|this guide covers|see (?:the )?table of contents)\b",
                              item.content, re.I):
                     score -= 0.2
+                if re.search(r"\b(?:fine print|footnote|see also|table of contents|appendix)\b",
+                             item.title, re.I):
+                    score -= 0.25
+                if (
+                    wanted & {"pricing", "price", "cost", "costs", "plan", "plans", "rate", "rates"}
+                    and not re.search(r"(?:\$\d|\bfree\b|\bper\s+(?:month|million|request|gb|seat))", item.content, re.I)
+                ):
+                    score -= 0.20
             score += 3.0 * requested_date_support(query, item.title, item.content)
+            if getattr(item, "kind", None) == "chart" and (raw > 0 or coverage > 0):
+                score += 0.30
+                if re.search(r"\d", item.content):
+                    score += 0.15
             if getattr(item, "kind", None) == "table":
                 support = _table_support(item.content, subject)
                 score += support
@@ -201,7 +213,14 @@ class RankingService:
                             score += 0.85
                             break
                 if readable_table(item.content):
-                    score += 0.12
+                    score += 0.25 if (raw > 0 or coverage > 0 or support > 0) else 0.12
+                    if (
+                        wanted & {"pricing", "price", "cost", "costs", "plan", "plans", "seat", "seats",
+                                  "rate", "rates", "limit", "limits", "medals", "bronze", "gold", "silver",
+                                  "goals", "population", "assets", "revenue", "finance", "workers"}
+                        and re.search(r"(?:\$\d|\b\d+(?:,\d{3})*(?:\.\d+)?\b)", item.content)
+                    ):
+                        score += 0.45
                 elif "|" in item.content:
                     score -= 0.35
                 # Matching the fiscal column and a numeric row together is

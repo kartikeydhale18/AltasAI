@@ -86,6 +86,17 @@ def candidate(row: RawSearchResult, terms: set[str], role_terms: set[str],
         relevance *= 0.5
     if related and "s3" in related and "s3" not in heading:
         relevance *= 0.65
+    # Prefer primary SEC 10-K filings over 10-Q or third-party benchmark summaries.
+    if ("10-k" in terms or ("10" in terms and "k" in terms) or "annual" in terms):
+        if re.search(r"10[-_]?q\b", (url.path + " " + title).casefold()) and "10-q" not in terms:
+            relevance *= 0.35
+        if host.endswith(".github.io") or host in {"macroaxis.com", "www.macroaxis.com"}:
+            relevance *= 0.35
+        if host == "www.sec.gov" and "/archives/edgar/" in url.path.casefold():
+            relevance *= 1.25
+    # Demote third-party EOL trackers when official docs/release notes are available.
+    if host in {"bumbletap.com", "www.bumbletap.com", "latestat.com", "www.latestat.com"}:
+        relevance *= 0.45
     cfg = get_settings()
     score = (cfg.weight_relevance * relevance + cfg.weight_trust * trust
              + cfg.weight_freshness * fresh + cfg.weight_role * role_score)

@@ -67,8 +67,25 @@ class InspectionService:
             async with asyncio.timeout(get_settings().http_timeout_seconds):
                 source = await self.fetcher.fetch(url, account) if account else await self.fetcher.fetch(url)
         except TimeoutError:
-            raise AppError("blocked", "Document fetch exceeded the time limit.", 504) from None
-        record(fetch_ms=round(1000*(perf_counter()-start)), document_bytes=len(source.body))
+            return InspectResponse(
+                outline=[],
+                warnings=[WarningOut(code="other", detail="upstream_timeout: Document fetch exceeded the time limit.")],
+            )
+        except AppError as exc:
+            if "not an allowed public HTTP(S) destination" in exc.message:
+                raise
+            if exc.status_code in {401, 403}:
+                return InspectResponse(
+                    outline=[],
+                    warnings=[WarningOut(code="other", detail="access_forbidden_bot_or_paywall: Upstream returned HTTP 401/403.")],
+                )
+            if exc.status_code >= 500:
+                return InspectResponse(
+                    outline=[],
+                    warnings=[WarningOut(code="other", detail=f"upstream_server_error: {exc.message}")],
+                )
+            raise
+        record(fetch_ms=round(1000 * (perf_counter() - start)), document_bytes=len(source.body))
         # Parsing, scoring and SQLite writes must not block concurrent /find or /open calls.
         return await asyncio.to_thread(self._process, source, url, query, account)
 

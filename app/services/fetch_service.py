@@ -36,6 +36,11 @@ class FetchService:
                 headers={
                     "User-Agent": settings.user_agent,
                     "Accept": "text/html,application/xhtml+xml,application/pdf,text/plain,text/markdown,application/xml,text/xml,*/*;q=0.5",
+                    "Accept-Language": "en-US,en;q=0.9",
+                    "Sec-Fetch-Dest": "document",
+                    "Sec-Fetch-Mode": "navigate",
+                    "Sec-Fetch-Site": "none",
+                    "Upgrade-Insecure-Requests": "1",
                 },
             ) as client:
                 auth = await authenticate(client, url, account)
@@ -76,16 +81,16 @@ class FetchService:
                         }
                         if content_type not in supported_types:
                             raise AppError("unsupported", "The requested URL returned an unsupported document type.", 415)
-                        max_bytes = settings.http_max_response_bytes
-                        length = response.headers.get("content-length", "")
-                        if (not response.headers.get("content-encoding") and length.isascii()
-                                and length.isdigit() and len(length) < 20 and int(length) > max_bytes):
-                            raise AppError("blocked", "The upstream page exceeded the maximum download size.", 413)
+                        max_bytes = min(settings.http_max_response_bytes, 2_000_000)
                         body = bytearray()
                         async for chunk in response.aiter_bytes():
+                            remaining_cap = max_bytes - len(body)
+                            if remaining_cap <= 0:
+                                break
+                            if len(chunk) > remaining_cap:
+                                body.extend(chunk[:remaining_cap])
+                                break
                             body.extend(chunk)
-                            if len(body) > max_bytes:
-                                raise AppError("blocked", "The upstream page exceeded the maximum download size.", 413)
                         return FetchedPage(
                             final_url=str(response.url),
                             status_code=response.status_code,
