@@ -137,3 +137,14 @@ public Wikipedia search for up to five minutes before trying Tavily again.
 This fallback is limited to Wikipedia articles and may miss primary sources.
 Set `WIKIPEDIA_FALLBACK_ENABLED=false` to disable it. Supplied search URLs
 continue to use the supplied provider.
+
+### Optional hybrid inspection
+
+Install with `pip install -r requirements-hybrid.txt` and set
+`RANKING_MODE=hybrid` before starting FLAME. The first multi-slice inspection
+may download BAAI/bge-small-en-v1.5. FastEmbed runs on CPU in a worker thread.
+SQLite caches slice vectors by model and text hash across requests. Query
+vectors are transient. Weighted reciprocal rank fusion combines Inspect V2
+(1.35) with semantic similarity (0.85) on the first 16 candidates before budgeting. A leading table or title containing the full query retains first place.
+Embedding failures preserve the V2 order. Restart after fixing a model load
+failure. The default `RANKING_MODE=bm25` skips the model entirely.

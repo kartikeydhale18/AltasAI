@@ -52,6 +52,11 @@ CREATE INDEX IF NOT EXISTS idx_slices_page_id
 CREATE INDEX IF NOT EXISTS idx_slices_slice_id
     ON slices(slice_id);
 
+CREATE TABLE IF NOT EXISTS slice_embeddings (
+    digest TEXT PRIMARY KEY,
+    vector BLOB NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS warnings (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     page_id INTEGER NOT NULL,
