@@ -47,6 +47,12 @@ def align_periods(content: str) -> str:
     if len(lines) < 2 or any("---" in line and not line.strip("|:- ") for line in lines):
         return content
     rows = [[c.strip() for c in re.split(r"(?<!\\)\|", line.strip()[1:-1])] for line in lines]
+    # SEC filings often put the unit on a separate row above the dates.
+    unit = ""
+    if (len(rows) >= 3 and len([c for c in rows[0] if c]) == 1
+            and re.search(r"\b(?:thousands?|millions?|billions?)\b", rows[0][0], re.I)
+            and len(re.findall(r"\b(?:19|20)\d{2}\b", " ".join(rows[1]))) >= 2):
+        unit = rows.pop(0)[0]
     header = rows[0]
     dates = [i for i, c in enumerate(header) if re.search(r"\b(?:19|20)\d{2}\b", c)]
     if len(dates) < 2 or dates[0] == 0 or any(c and i not in dates and i != 0 for i,c in enumerate(header)):
@@ -60,7 +66,11 @@ def align_periods(content: str) -> str:
         while starts[j] > dates[j-1]+1 and all(
                 row[starts[j]-1] in {"", "$", "€", "£", "("} for row in rows[1:]):
             starts[j] -= 1
-    output = [[header[0] or "Metric", *(header[i] for i in dates)], ["---"] * (1+len(dates))]
+    label = unit or header[0] or "Metric"
+    periods = [header[i] for i in dates]
+    if unit and header[0]:
+        periods = [f"{header[0]} {period}" for period in periods]
+    output = [[label, *periods], ["---"] * (1+len(dates))]
     for row in rows[1:]:
         out = [row[0]]
         for a,b in zip(starts, starts[1:]):
